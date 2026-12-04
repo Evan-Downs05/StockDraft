@@ -1,4 +1,4 @@
-"""Streamlit entrypoint. V3.1: recommendation-first layout and checkpointed collection."""
+"""Streamlit entrypoint. V3.2: recommendation-first layout and checkpointed collection."""
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -8,10 +8,11 @@ from data import collect,tickers,parse_tickers
 from investor import QUESTIONS, assess, match_band, classify, votes, finalists, NAMES, MOTIVES
 from snapshot_tools import read_snapshot as validate_snapshot, merge_snapshots, next_batch, profile_diagnostic
 import hashlib
+from auto_collect import ServerCache, automatic_scan, TARGET, ATTEMPT_LIMIT, rankable_count
 
-st.set_page_config(page_title='StockDraft | V3.1 — 1,000 stocks',page_icon='📊',layout='wide')
+st.set_page_config(page_title='StockDraft | V3.2 — 1,000 stocks',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
 st.title('StockDraft')
-st.caption('V3.1  /  Discover • Analyze • Draft  /  Educational research')
+st.caption('V3.2  /  Discover • Analyze • Draft  /  Educational research')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
     for key in list(st.session_state.keys()):
@@ -92,7 +93,7 @@ with st.container(border=True):
     a,b=st.columns([3,1])
     a.caption('YOUR INVESTOR DNA')
     a.subheader(st.session_state.investor_profile)
-    a.write('Your quiz sets the initial scoring priorities. Adjust them anytime in the sidebar.')
+    a.write('Your quiz sets the initial scoring priorities. Your stock matches are calculated automatically. Advanced preferences are in the sidebar.')
     if st.session_state.investor_profile != 'Guest / balanced':
         top=sorted(st.session_state.profile_weights,key=st.session_state.profile_weights.get,reverse=True)[:2]
         a.caption('Primary priorities: ' + ' · '.join(f'{k} ({st.session_state.profile_weights[k]}%)' for k in top))
@@ -101,6 +102,9 @@ ROOT=Path(__file__).resolve().parent
 
 @st.cache_data(ttl=3600,show_spinner=False)
 def cached_demo(): return demo_data()
+
+@st.cache_resource
+def market_cache(): return ServerCache()
 
 @st.cache_data(show_spinner=False)
 def read_snapshot(blob): return validate_snapshot(blob)
@@ -158,64 +162,112 @@ if (ROOT/'financial_snapshot.csv').exists():
             st.session_state.repo_snapshot_hash=stamp
     except Exception as e: st.error(f'Repository snapshot rejected: {e}')
 with st.sidebar:
-    st.header('Data source')
+    st.header('StockDraft controls')
     if st.session_state.get('source_widget') not in SOURCES:
         st.session_state.source_widget=SOURCES[0]
     source=st.radio('Select dataset',SOURCES,key='source_widget')
     if source==SOURCES[0]:
-        st.caption('Real Yahoo Finance rows only. Download a checkpoint before closing or rebooting the app.')
-        upload=st.file_uploader('Resume from financial_snapshot.csv',type='csv',key='v3a_upload')
-        if upload:
-            blob=upload.getvalue(); stamp=hashlib.sha256(blob).hexdigest()
-            if st.session_state.get('uploaded_snapshot_hash')!=stamp:
+        with st.expander('Advanced data controls',expanded=False):
+            st.caption('Real Yahoo Finance rows only. Download a checkpoint before closing or rebooting the app.')
+            upload=st.file_uploader('Resume from financial_snapshot.csv',type='csv',key='v3a_upload')
+            if upload:
+                blob=upload.getvalue(); stamp=hashlib.sha256(blob).hexdigest()
+                if st.session_state.get('uploaded_snapshot_hash')!=stamp:
+                    try:
+                        st.session_state.live_data=merge_snapshots(st.session_state.get('live_data'),read_snapshot(blob))
+                        st.session_state.uploaded_snapshot_hash=stamp
+                        st.success('Snapshot merged successfully.')
+                    except Exception as e: st.error(f'Snapshot rejected: {e}')
+            base=st.session_state.get('live_data',pd.DataFrame())
+            errors=st.session_state.get('live_errors',pd.DataFrame(columns=['ticker','issue']))
+            u=tickers(); pool=list(dict.fromkeys([t for t in DIVERSE+[t for group in DIVERSE_MORE for t in group] if t in u]+u))
+            st.metric('Collected companies',len(base))
+            st.caption(f'{len(set(base.get("ticker",[])) & set(u))}/{len(u)} universe candidates collected; custom tickers may be additional.')
+            if not base.empty:
+                st.download_button('Save financial database (CSV)',base.to_csv(index=False),'financial_snapshot.csv','text/csv',key='checkpoint')
+            mode=st.radio('Batch selection',['New companies','Retry unsuccessful','Refresh oldest','Custom tickers'])
+            count=st.slider('Companies per batch',5,100,25,5)
+            if count>25:
+                st.caption('Larger batches run sequentially in groups of 25. Yahoo may throttle requests; completed groups are retained.')
+            if mode=='Custom tickers':
+                custom=st.text_area('Custom US tickers','',placeholder='AAPL, MSFT, AMZN')
+                selected=parse_tickers(custom)[:count]
+            else: selected=next_batch(pool,base,errors,count,mode)
+            st.caption(f'Next {len(selected)} candidates: '+', '.join(selected))
+            if st.button('Fetch Yahoo data',type='primary',disabled=not selected):
+                bar=st.progress(0,text='Starting Yahoo requests…')
+                def update(i,n,s): bar.progress(i/max(n,1),text=f'{i}/{n} • {s}')
                 try:
-                    st.session_state.live_data=merge_snapshots(st.session_state.get('live_data'),read_snapshot(blob))
-                    st.session_state.uploaded_snapshot_hash=stamp
-                    st.success('Snapshot merged successfully.')
-                except Exception as e: st.error(f'Snapshot rejected: {e}')
-        base=st.session_state.get('live_data',pd.DataFrame())
-        errors=st.session_state.get('live_errors',pd.DataFrame(columns=['ticker','issue']))
-        u=tickers(); pool=list(dict.fromkeys([t for t in DIVERSE+[t for group in DIVERSE_MORE for t in group] if t in u]+u))
-        st.metric('Collected companies',len(base))
-        st.caption(f'{len(set(base.get("ticker",[])) & set(u))}/{len(u)} universe candidates collected; custom tickers may be additional.')
-        if not base.empty:
-            st.download_button('Save financial database (CSV)',base.to_csv(index=False),'financial_snapshot.csv','text/csv',key='checkpoint')
-        mode=st.radio('Batch selection',['New companies','Retry unsuccessful','Refresh oldest','Custom tickers'])
-        count=st.slider('Companies per batch',5,100,25,5)
-        if count>25:
-            st.caption('Larger batches run sequentially in groups of 25. Yahoo may throttle requests; completed groups are retained.')
-        if mode=='Custom tickers':
-            custom=st.text_area('Custom US tickers','',placeholder='AAPL, MSFT, AMZN')
-            selected=parse_tickers(custom)[:count]
-        else: selected=next_batch(pool,base,errors,count,mode)
-        st.caption(f'Next {len(selected)} candidates: '+', '.join(selected))
-        if st.button('Fetch Yahoo data',type='primary',disabled=not selected):
-            bar=st.progress(0,text='Starting Yahoo requests…')
-            def update(i,n,s): bar.progress(i/max(n,1),text=f'{i}/{n} • {s}')
-            try:
-                def save_checkpoint(rows,issues):
-                    st.session_state.live_data=rows
-                    st.session_state.live_errors=issues
-                fetched,issue_count,limited=collect_checkpointed(selected,base,errors,update,save_checkpoint)
-                st.session_state.fetch_message=f'{fetched} company records collected; {issue_count} issues in latest batch.'
-                if limited:
-                    st.session_state.fetch_message+=' Yahoo rate limit detected. Collection stopped early; save your checkpoint and retry later.'
-                st.rerun()
-            except Exception as e: st.error(f'Collection interrupted: {e}. Completed groups are retained; save your checkpoint after the next rerun.')
-            bar.empty()
-        if st.session_state.get('fetch_message'): st.info(st.session_state.fetch_message)
-        if not errors.empty:
-            st.download_button('Download collection issues',errors.to_csv(index=False),'collection_issues.csv','text/csv')
+                    def save_checkpoint(rows,issues):
+                        st.session_state.live_data=rows
+                        st.session_state.live_errors=issues
+                    fetched,issue_count,limited=collect_checkpointed(selected,base,errors,update,save_checkpoint)
+                    st.session_state.fetch_message=f'{fetched} company records collected; {issue_count} issues in latest batch.'
+                    if limited:
+                        st.session_state.fetch_message+=' Yahoo rate limit detected. Collection stopped early; save your checkpoint and retry later.'
+                    st.rerun()
+                except Exception as e: st.error(f'Collection interrupted: {e}. Completed groups are retained; save your checkpoint after the next rerun.')
+                bar.empty()
+            if st.session_state.get('fetch_message'): st.info(st.session_state.fetch_message)
+            if not errors.empty:
+                st.download_button('Download collection issues',errors.to_csv(index=False),'collection_issues.csv','text/csv')
     else: st.caption('Fictional data is isolated from your real database.')
-    st.divider(); st.header('Scoring priorities')
-    st.button('Restore profile weights',on_click=restore_weights)
-    if 'active_weights' not in st.session_state: st.session_state.active_weights=st.session_state.profile_weights.copy()
-    for k,v in st.session_state.active_weights.items():
-        if 'w_'+k not in st.session_state: st.session_state['w_'+k]=v
-    weights={k:st.slider(k,0,100,key='w_'+k,on_change=remember_weights) for k in DEFAULT_WEIGHTS}
-    st.caption('Weights automatically normalize to 100%.')
-    min_cov=st.slider('Minimum metric coverage (%)',50,100,70,5)/100
+    with st.expander('Advanced scoring priorities',expanded=False):
+        st.button('Restore profile weights',on_click=restore_weights)
+        if 'active_weights' not in st.session_state: st.session_state.active_weights=st.session_state.profile_weights.copy()
+        for k,v in st.session_state.active_weights.items():
+            if 'w_'+k not in st.session_state: st.session_state['w_'+k]=v
+        weights={k:st.slider(k,0,100,key='w_'+k,on_change=remember_weights) for k in DEFAULT_WEIGHTS}
+        st.caption('Weights automatically normalize to 100%.')
+        min_cov=st.slider('Minimum metric coverage (%)',50,100,70,5)/100
+    
 
+if source == SOURCES[0]:
+    cache = market_cache()
+    base = merge_snapshots(st.session_state.get('live_data'), cache.snapshot())
+    st.session_state.live_data = base
+    errors = st.session_state.get('live_errors', pd.DataFrame(columns=['ticker','issue']))
+    u = tickers()
+    pool = list(dict.fromkeys([t for t in DIVERSE+[t for group in DIVERSE_MORE for t in group] if t in u]+u))
+    usable = rankable_count(base)
+    automatic = not st.session_state.get('auto_scan_attempted_v32',False)
+    # Explicit action only after first automatic attempt, never on slider/quiz reruns.
+    if automatic:
+        st.session_state.auto_scan_attempted_v32 = True
+    previous = st.session_state.get('auto_scan_summary')
+    needs_more = usable < TARGET
+    if usable == 0:
+        st.caption('Your stock matches will appear as soon as real financial records are available.')
+    # First visit runs automatically; subsequent visits reuse available records.
+    continue_scan = False
+    if not automatic and needs_more and usable == 0:
+        if previous:
+            st.caption(f"Last automatic scan: {previous['usable']} rankable companies; {previous['reason']}.")
+        if cache.cooling():
+            st.warning('Yahoo Finance is temporarily limiting requests. Existing results remain available. Try expanding the search after the cooldown.')
+        continue_scan = st.button('Continue automatic search' if usable else 'Retry automatic search',disabled=cache.cooling(),key='auto_continue')
+    if automatic or continue_scan:
+        with st.container(border=True):
+            st.subheader('Finding your stock matches…')
+            st.caption(f'Checking up to {ATTEMPT_LIMIT} diversified candidates per run. Target: {TARGET} rankable companies. Real Yahoo Finance data only.')
+            bar=st.progress(0.,text='Checking saved financial records…')
+            status=st.empty()
+            def auto_progress(attempted,budget,usable_now,target,symbol):
+                bar.progress(min(1.,attempted/max(budget,1)),text=f'{attempted}/{budget} candidate checks • {symbol}')
+                status.write(f'{usable_now} rankable companies available • target {target}')
+            def auto_checkpoint(rows,issues):
+                st.session_state.live_data=rows
+                st.session_state.live_errors=issues
+            result=automatic_scan(pool,base,errors,collect,cache,auto_progress,auto_checkpoint)
+            st.session_state.auto_scan_summary=result
+            # Rerun so the sidebar counts, filters and results all reflect the same database.
+            st.rerun()
+    base=st.session_state.get('live_data',pd.DataFrame())
+    errors=st.session_state.get('live_errors',pd.DataFrame(columns=['ticker','issue']))
+    usable=rankable_count(base)
+    if usable:
+        if usable < TARGET: st.caption('Initial scan is incomplete; these are provisional matches from the available records. Expand the search below if you want more coverage.')
+        st.caption(f'{usable} rankable companies at default coverage • {len(base)} collected records • {len(u)} candidate tickers. Reused financial data may be cached or imported; dates appear in reports.')
 if source=='Fictional demo':
     base=cached_demo(); st.warning('DEMO MODE — every company, price and financial statement is fictional.')
 else:
@@ -223,19 +275,19 @@ else:
 if base.empty:
     if source!= 'Fictional demo' and not errors.empty:
         with st.expander(f'Collection issues ({len(errors)})',expanded=False): st.dataframe(errors,hide_index=True,use_container_width=True)
-    st.info('No real financial records loaded yet. Click Fetch Yahoo data in the sidebar to collect the first batch, or import a saved snapshot. No fictional data is substituted.'); st.stop()
+    st.info('No real financial records are available yet. Retry the automatic search when available, or restore a saved snapshot in Advanced data controls. No fictional data is substituted.'); st.stop()
 if not sum(weights.values()): st.error('Set at least one nonzero weight.'); st.stop()
 rank=score_universe(base,weights,min_cov)
 with st.sidebar:
-    st.divider(); st.header('Screening filters')
-    sectors=sorted(rank.sector.unique()); chosen=st.multiselect('Sectors',sectors,default=sectors)
-    use_pe=st.checkbox('Limit positive P/E'); max_pe=st.slider('Maximum P/E',5,100,30,disabled=not use_pe)
-    use_roe=st.checkbox('Minimum ROE'); min_roe=st.slider('ROE (%)',-30,60,10,disabled=not use_roe)/100
-    use_debt=st.checkbox('Maximum debt/equity'); max_debt=st.slider('Debt/equity (x)',0.,5.,1.5,.1,disabled=not use_debt)
-    use_growth=st.checkbox('Minimum revenue growth'); min_g=st.slider('Revenue growth (%)',-30,50,5,disabled=not use_growth)/100
-    use_fcf=st.checkbox('Minimum FCF yield'); min_fcf=st.slider('FCF yield (%)',-20,20,3,disabled=not use_fcf)/100
-    signal=st.selectbox('Research classification',['All','Potential BUY research','Potential SELL / avoid research','Further research'])
-    min_match=st.slider('Minimum match score',0,100,0)
+    with st.expander('Advanced screening filters',expanded=False):
+        sectors=sorted(rank.sector.unique()); chosen=st.multiselect('Sectors',sectors,default=sectors)
+        use_pe=st.checkbox('Limit positive P/E'); max_pe=st.slider('Maximum P/E',5,100,30,disabled=not use_pe)
+        use_roe=st.checkbox('Minimum ROE'); min_roe=st.slider('ROE (%)',-30,60,10,disabled=not use_roe)/100
+        use_debt=st.checkbox('Maximum debt/equity'); max_debt=st.slider('Debt/equity (x)',0.,5.,1.5,.1,disabled=not use_debt)
+        use_growth=st.checkbox('Minimum revenue growth'); min_g=st.slider('Revenue growth (%)',-30,50,5,disabled=not use_growth)/100
+        use_fcf=st.checkbox('Minimum FCF yield'); min_fcf=st.slider('FCF yield (%)',-20,20,3,disabled=not use_fcf)/100
+        signal=st.selectbox('Research classification',['All','Potential BUY research','Potential SELL / avoid research','Further research'])
+        min_match=st.slider('Minimum match score',0,100,0)
 show=rank[rank.eligible & rank.sector.isin(chosen) & (rank.match_score>=min_match)].copy()
 if use_pe: show=show[show.pe<=max_pe]
 if use_roe: show=show[show.roe>=min_roe]
@@ -290,6 +342,30 @@ else:
             st.caption(f"P/E: {fmt('pe',r.get('pe'))} · ROIC: {fmt('roic',r.get('roic'))} · FCF yield: {fmt('fcf_yield',r.get('fcf_yield'))}")
             with st.expander(f'View full analysis — {r.ticker}',expanded=False):
                 render_company_report(r,weights)
+
+if source==SOURCES[0]:
+    if 0 < usable < TARGET:
+        with st.expander('Expand research universe (optional)',expanded=False):
+            if previous:
+                st.caption(f"Last automatic scan: {previous['usable']} rankable companies; {previous['reason']}.")
+            if cache.cooling(): st.warning('Yahoo Finance is temporarily limiting requests. Existing results are available. Try again after the cooldown.')
+            if st.button('Continue automatic search',disabled=cache.cooling(),key='auto_continue_results'):
+                progress=st.progress(0.)
+                def resume_progress(i,n,k,t,s): progress.progress(min(1.,i/max(n,1)),text=f'{i}/{n} candidate checks • {s} • {k} rankable')
+                def resume_checkpoint(rows,issues):
+                    st.session_state.live_data=rows; st.session_state.live_errors=issues
+                st.session_state.auto_scan_summary=automatic_scan(pool,base,errors,collect,cache,resume_progress,resume_checkpoint)
+                st.rerun()
+    if usable >= TARGET:
+        with st.expander('Expand research universe (optional)',expanded=False):
+            st.caption('The current results already use a substantial dataset. Scan more candidates in one click, up to the 1,000-stock universe.')
+            if st.button('Expand automatic search',disabled=cache.cooling(),key='auto_expand'):
+                def expand_progress(i,n,k,t,s): progress.progress(min(1.,i/max(n,1)),text=f'{i}/{n} candidate checks • {s} • {k} rankable')
+                def expand_checkpoint(rows,issues):
+                    st.session_state.live_data=rows; st.session_state.live_errors=issues
+                progress=st.progress(0.)
+                st.session_state.auto_scan_summary=automatic_scan(pool,base,errors,collect,cache,expand_progress,expand_checkpoint,target=usable+150)
+                st.rerun()
 
 with st.expander('Full market rankings and screening results',expanded=False):
     cols=st.columns(4)
