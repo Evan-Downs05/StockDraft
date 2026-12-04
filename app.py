@@ -1,15 +1,74 @@
-"""Streamlit entrypoint. V1: research engine, filters and accounting dashboard."""
+"""Streamlit entrypoint. V2: personalized investor experience and V1 accounting dashboard."""
 from pathlib import Path
 import pandas as pd
 import numpy as np
 import streamlit as st
 from engine import FACTORS,DEFAULT_WEIGHTS,METRICS,PERCENT,EXCLUDED,score_universe,demo_data,fmt,num
 from data import collect,tickers,parse_tickers
+from investor import QUESTIONS, assess, match_band
 
-st.set_page_config(page_title='StockDraft | V1',page_icon='📊',layout='wide')
+st.set_page_config(page_title='StockDraft | V2',page_icon='📊',layout='wide')
 st.title('StockDraft')
-st.caption('V1  /  Financial accounting analysis engine  /  Educational research')
-st.markdown('**Discover companies through financial evidence.** Adjust the weights and screening thresholds to see the rankings change.')
+st.caption('V2  /  Discover • Analyze • Draft  /  Educational research')
+if 'quiz_done' not in st.session_state: st.session_state.quiz_done=False
+if 'quiz_index' not in st.session_state: st.session_state.quiz_index=0
+if 'quiz_answers' not in st.session_state: st.session_state.quiz_answers={}
+
+def finish_quiz():
+    a=[st.session_state.quiz_answers[i] for i in range(len(QUESTIONS))]
+    label,w,notes=assess(a)
+    st.session_state.investor_profile=label
+    st.session_state.profile_weights=w
+    st.session_state.profile_notes=notes
+    for k,v in w.items(): st.session_state['w_'+k]=v
+    st.session_state.quiz_done=True
+
+def skip_quiz():
+    st.session_state.investor_profile='Guest / balanced'
+    st.session_state.profile_weights=DEFAULT_WEIGHTS.copy()
+    st.session_state.profile_notes=[]
+    for k,v in DEFAULT_WEIGHTS.items(): st.session_state['w_'+k]=v
+    st.session_state.quiz_done=True
+
+def restart_quiz():
+    st.session_state.quiz_done=False
+    st.session_state.quiz_index=0
+    st.session_state.quiz_answers={}
+    for i in range(len(QUESTIONS)): st.session_state.pop('quiz_choice_'+str(i),None)
+
+if not st.session_state.quiz_done:
+    i=st.session_state.quiz_index
+    q,options=QUESTIONS[i]
+    st.markdown('## Build your investor DNA')
+    st.caption('15 questions • No right or wrong answers • No account required')
+    st.progress(i/len(QUESTIONS),text=f'Question {i+1} of {len(QUESTIONS)}')
+    with st.container(border=True):
+        st.subheader(q)
+        previous=st.session_state.quiz_answers.get(i)
+        choice=st.radio('Choose the answer closest to you',list(range(len(options))),format_func=lambda n:options[n][0],index=previous,key='quiz_choice_'+str(i),label_visibility='collapsed')
+        a,b,c=st.columns([1,2,1])
+        if a.button('Back',disabled=i==0):
+            if choice is not None: st.session_state.quiz_answers[i]=choice
+            st.session_state.quiz_index=i-1; st.rerun()
+        if c.button('Reveal profile' if i==len(QUESTIONS)-1 else 'Next',disabled=choice is None,type='primary'):
+            st.session_state.quiz_answers[i]=choice
+            if i==len(QUESTIONS)-1: finish_quiz()
+            else: st.session_state.quiz_index=i+1
+            st.rerun()
+    st.button('Skip quiz / explore as guest',on_click=skip_quiz)
+    st.caption('This quiz describes research preferences only. It is not a suitability assessment or investment advice.')
+    st.stop()
+
+with st.container(border=True):
+    a,b=st.columns([3,1])
+    a.caption('YOUR INVESTOR DNA')
+    a.subheader(st.session_state.investor_profile)
+    a.write('Your quiz sets the initial scoring priorities. Adjust them anytime in the sidebar.')
+    b.button('Retake quiz',on_click=restart_quiz)
+    with st.expander('View original profile weights and risk notes'):
+        st.bar_chart(pd.Series(st.session_state.profile_weights,name='Weight %'))
+        for note in st.session_state.profile_notes: st.warning(note)
+        st.caption('The match score measures relative alignment with your research priorities, not expected return or probability of success.')
 ROOT=Path(__file__).resolve().parent
 
 @st.cache_data(ttl=3600,show_spinner=False)
@@ -25,7 +84,7 @@ def read_snapshot(blob):
 
 with st.sidebar:
     st.header('Data source')
-    source=st.radio('Select dataset',['Fictional demo','Yahoo Finance — fetch batch','Yahoo Finance — CSV snapshot'])
+    source=st.radio('Select dataset',['Fictional demo','Yahoo Finance — fetch batch','Yahoo Finance — CSV snapshot'],index=1 if 'live_data' in st.session_state else 0)
     st.caption('The demo uses fictional financial statements. No fabricated data is used in Yahoo mode.')
     if source=='Yahoo Finance — fetch batch':
         u=tickers(); start=st.number_input('Starting index',0,len(u)-1,0); count=st.slider('Batch size',5,25,10)
@@ -50,9 +109,11 @@ with st.sidebar:
     elif source=='Yahoo Finance — CSV snapshot':
         upload=st.file_uploader('Upload collector snapshot',type='csv')
     st.divider(); st.header('Scoring priorities')
-    if st.button('Reset weights'):
-        for k,v in DEFAULT_WEIGHTS.items(): st.session_state['w_'+k]=v
-    weights={k:st.slider(k,0,100,v,key='w_'+k) for k,v in DEFAULT_WEIGHTS.items()}
+    if st.button('Restore profile weights'):
+        for k,v in st.session_state.profile_weights.items(): st.session_state['w_'+k]=v
+    for k,v in st.session_state.profile_weights.items():
+        if 'w_'+k not in st.session_state: st.session_state['w_'+k]=v
+    weights={k:st.slider(k,0,100,key='w_'+k) for k in DEFAULT_WEIGHTS}
     st.caption('Weights automatically normalize to 100%.')
     min_cov=st.slider('Minimum metric coverage (%)',50,100,70,5)/100
 
@@ -93,12 +154,34 @@ for c,label,value in zip(cols,['Dataset companies','Rankable','Passing filters',
 
 tab1,tab2,tab3,tab4=st.tabs(['Rankings','Company analysis','Data quality','Methodology'])
 with tab1:
-    st.subheader('Top matches')
+    st.subheader('Your starting five')
+    st.caption('Top five eligible companies under your current filters. Match tiers are descriptive, not buy/sell signals. Rankings depend on the loaded peer universe.')
     if show.empty: st.info('No matches. Relax filters or lower the data coverage threshold.')
     else:
-        for c,(_,r) in zip(st.columns(min(5,len(show))),show.head(5).iterrows()):
-            with c:
-                st.metric(r.ticker,f'{r.match_score:.1f}/100'); st.caption(r['name']); st.progress(float(r.match_score)/100); st.caption(r.research_signal)
+        for place,(_,r) in enumerate(show.head(5).iterrows(),1):
+            with st.container(border=True):
+                a,b,c=st.columns([1,2,2])
+                with a:
+                    st.caption(f'DRAFT PICK #{place:02}')
+                    st.metric('MATCH',f'{r.match_score:.1f}')
+                    st.caption(match_band(r.match_score))
+                    st.progress(float(r.match_score)/100)
+                with b:
+                    st.subheader(r.ticker)
+                    st.write(r['name'])
+                    st.caption(f"{r['sector']} · {r['industry']}")
+                    q,v=st.columns(2)
+                    q.metric('Quality',f'{r.quality_score:.0f}')
+                    v.metric('Value',f'{r.value_score:.0f}')
+                    st.caption(f'Research signal: {r.research_signal} · Coverage {r.coverage:.0%}')
+                with c:
+                    for k in FACTORS:
+                        st.caption(f'{k} · {r[k]:.0f}/100')
+                        st.progress(float(r[k])/100)
+                best=sorted(FACTORS,key=lambda k:r[k]*weights[k],reverse=True)[:2]
+                weak=min(FACTORS,key=lambda k:r[k])
+                st.write(f"**Why it matches:** {best[0]} ({r[best[0]]:.0f}/100) and {best[1]} ({r[best[1]]:.0f}/100) are its largest weighted score contributions.")
+                st.caption(f"Weakest relative factor: {weak} ({r[weak]:.0f}/100). ROIC: {fmt('roic',r.get('roic'))} · FCF yield: {fmt('fcf_yield',r.get('fcf_yield'))} · Revenue growth: {fmt('revenue_growth',r.get('revenue_growth'))}.")
         st.subheader('Screened companies')
         table=show[['ticker','name','sector','match_score','quality_score','value_score','pe','roe','revenue_growth','fcf_yield','coverage','research_signal']].copy()
         for k in ('roe','revenue_growth','fcf_yield','coverage'): table[k]=table[k]*100
@@ -111,6 +194,7 @@ with tab2:
     st.write(f"**{r['name']}** · {r['sector']} · {r['industry']}")
     st.caption(f"Fiscal year: {r.get('fiscal_date','N/A')} | Price date: {r.get('price_date','N/A')} | Source: {r['source']}")
     st.caption(f"{r.status} • {r.research_signal} • Financial currency: {r.get('financial_currency','N/A')}")
+    if r.eligible: st.write(f'**Investor fit:** {match_band(r.match_score)}')
     cs=st.columns(3)
     for c,k,l in zip(cs,['match_score','quality_score','value_score'],['Match','Quality','Value']): c.metric(l,f'{r[k]:.1f}/100' if pd.notna(r[k]) else 'N/A')
     factor=pd.DataFrame({'Factor':list(FACTORS),'Score':[r[k] for k in FACTORS],'Weight %':[weights[k]/sum(weights.values())*100 for k in FACTORS]})
@@ -134,7 +218,8 @@ with tab3:
     if source!='Fictional demo': st.download_button('Export reusable raw metrics snapshot',base.to_csv(index=False),'financial_snapshot.csv','text/csv')
 with tab4:
     st.subheader('How the scoring works')
-    st.markdown('''- Financial metrics are calculated from matched annual fiscal statements, not scraped precomputed ratios. Price/risk and market capitalization come from Yahoo Finance in Yahoo mode.
+    st.markdown('''- The 15-question investor quiz maps each answer to seven transparent factor preferences; the combined vector plus a small baseline is normalized to 100. The closest illustrative archetype labels the profile. Manual weights override it without changing the original quiz profile.
+- Financial metrics are calculated from matched annual fiscal statements, not scraped precomputed ratios. Price/risk and market capitalization come from Yahoo Finance in Yahoo mode.
 - Direction-adjusted percentile ranks use industry peers when at least five usable observations exist, then sector, then the screened database reference universe (not currently filtered rows). A tied group uses midranks.
 - Missing metrics receive 25/100; companies below the coverage threshold are not ranked. Banks, insurers and real estate are excluded, as are currency mismatches and fiscal data older than 550 days or live price dates older than 14 days.
 - Match = weighted average of the seven factor scores. Quality = equal average of profitability, financial strength, earnings quality and stability; Value = valuation factor.
