@@ -1,4 +1,4 @@
-"""Streamlit entrypoint. V3A: real-data-first database builder and eight-DNA diagnostic."""
+"""Streamlit entrypoint. V3.1: recommendation-first layout and checkpointed collection."""
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -9,9 +9,9 @@ from investor import QUESTIONS, assess, match_band, classify, votes, finalists, 
 from snapshot_tools import read_snapshot as validate_snapshot, merge_snapshots, next_batch, profile_diagnostic
 import hashlib
 
-st.set_page_config(page_title='StockDraft | V3 — 1,000 stocks',page_icon='📊',layout='wide')
+st.set_page_config(page_title='StockDraft | V3.1 — 1,000 stocks',page_icon='📊',layout='wide')
 st.title('StockDraft')
-st.caption('V3  /  Discover • Analyze • Draft  /  Educational research')
+st.caption('V3.1  /  Discover • Analyze • Draft  /  Educational research')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
     for key in list(st.session_state.keys()):
@@ -97,15 +97,6 @@ with st.container(border=True):
         top=sorted(st.session_state.profile_weights,key=st.session_state.profile_weights.get,reverse=True)[:2]
         a.caption('Primary priorities: ' + ' · '.join(f'{k} ({st.session_state.profile_weights[k]}%)' for k in top))
     b.button('Retake quiz',on_click=restart_quiz)
-    with st.expander('View original profile weights and risk notes'):
-        st.bar_chart(pd.Series(st.session_state.profile_weights,name='Weight %'))
-        st.write('Quiz weights:', st.session_state.profile_weights)
-        if st.session_state.get('profile_votes'):
-            st.write('**DNA preference votes (14 scored questions)**')
-            st.bar_chart(pd.Series(st.session_state.profile_votes,name='Votes').sort_values(ascending=False))
-            st.caption('All eight styles appear seven times; each pair competes three times. Ties are settled by your own preference. Two context questions do not affect DNA.')
-        for note in st.session_state.profile_notes: st.warning(note)
-        st.caption('The match score measures relative alignment with your research priorities, not expected return or probability of success.')
 ROOT=Path(__file__).resolve().parent
 
 @st.cache_data(ttl=3600,show_spinner=False)
@@ -129,6 +120,29 @@ def remember_weights():
 def restore_weights():
     st.session_state.active_weights=st.session_state.profile_weights.copy()
     for k,v in st.session_state.active_weights.items(): st.session_state['w_'+k]=v
+
+def collect_checkpointed(symbols, base, errors, on_progress, on_checkpoint, collector=collect):
+    """Sequential 25-symbol groups; preserve completed groups and stop on Yahoo throttling."""
+    total=len(symbols)
+    fetched=0
+    issues_count=0
+    limited=False
+    for offset in range(0,total,25):
+        group=symbols[offset:offset+25]
+        def update(i,n,s):
+            on_progress(offset+min(i,len(group)),total,s)
+        new,issues=collector(group,update,delay=.6)
+        base=merge_snapshots(base,new)
+        old=errors[~errors.ticker.isin(new.get('ticker',[]))]
+        errors=pd.concat([old,issues],ignore_index=True).drop_duplicates('ticker',keep='last')
+        fetched+=len(new)
+        issues_count+=len(issues)
+        on_checkpoint(base,errors)
+        texts=issues.issue.astype(str).str.lower()
+        limited=bool(texts.str.contains(r'ratelimit|rate limit|too many requests|\b429\b',regex=True).any())
+        if limited:
+            break
+    return fetched,issues_count,limited
 
 # Seed from a permitted repository snapshot if present, then retain fetched/imported rows for this session.
 if 'v3a_initialized' not in st.session_state:
@@ -167,7 +181,9 @@ with st.sidebar:
         if not base.empty:
             st.download_button('Save financial database (CSV)',base.to_csv(index=False),'financial_snapshot.csv','text/csv',key='checkpoint')
         mode=st.radio('Batch selection',['New companies','Retry unsuccessful','Refresh oldest','Custom tickers'])
-        count=st.slider('Companies per batch',5,25,15,5)
+        count=st.slider('Companies per batch',5,100,25,5)
+        if count>25:
+            st.caption('Larger batches run sequentially in groups of 25. Yahoo may throttle requests; completed groups are retained.')
         if mode=='Custom tickers':
             custom=st.text_area('Custom US tickers','',placeholder='AAPL, MSFT, AMZN')
             selected=parse_tickers(custom)[:count]
@@ -177,14 +193,15 @@ with st.sidebar:
             bar=st.progress(0,text='Starting Yahoo requests…')
             def update(i,n,s): bar.progress(i/max(n,1),text=f'{i}/{n} • {s}')
             try:
-                new,issues=collect(selected,update,delay=.6)
-                st.session_state.live_data=merge_snapshots(base,new)
-                # Track latest failed attempts, without retrying failed symbols forever in new-company mode.
-                old=errors[~errors.ticker.isin(new.get('ticker',[]))]
-                st.session_state.live_errors=pd.concat([old,issues],ignore_index=True).drop_duplicates('ticker',keep='last')
-                st.session_state.fetch_message=f'{len(new)} company records collected; {len(issues)} issues in latest batch.'
+                def save_checkpoint(rows,issues):
+                    st.session_state.live_data=rows
+                    st.session_state.live_errors=issues
+                fetched,issue_count,limited=collect_checkpointed(selected,base,errors,update,save_checkpoint)
+                st.session_state.fetch_message=f'{fetched} company records collected; {issue_count} issues in latest batch.'
+                if limited:
+                    st.session_state.fetch_message+=' Yahoo rate limit detected. Collection stopped early; save your checkpoint and retry later.'
                 st.rerun()
-            except Exception as e: st.error(f'Collection failed: {e}')
+            except Exception as e: st.error(f'Collection interrupted: {e}. Completed groups are retained; save your checkpoint after the next rerun.')
             bar.empty()
         if st.session_state.get('fetch_message'): st.info(st.session_state.fetch_message)
         if not errors.empty:
@@ -203,13 +220,104 @@ if source=='Fictional demo':
     base=cached_demo(); st.warning('DEMO MODE — every company, price and financial statement is fictional.')
 else:
     base=st.session_state.get('live_data',pd.DataFrame()); errors=st.session_state.get('live_errors',pd.DataFrame())
-    if not errors.empty:
-        with st.expander(f'Collection issues ({len(errors)})',expanded=base.empty): st.dataframe(errors,hide_index=True,use_container_width=True)
 if base.empty:
+    if source!= 'Fictional demo' and not errors.empty:
+        with st.expander(f'Collection issues ({len(errors)})',expanded=False): st.dataframe(errors,hide_index=True,use_container_width=True)
     st.info('No real financial records loaded yet. Click Fetch Yahoo data in the sidebar to collect the first batch, or import a saved snapshot. No fictional data is substituted.'); st.stop()
 if not sum(weights.values()): st.error('Set at least one nonzero weight.'); st.stop()
 rank=score_universe(base,weights,min_cov)
-with st.expander('Personalization audit — see the weights actually used',expanded=True):
+with st.sidebar:
+    st.divider(); st.header('Screening filters')
+    sectors=sorted(rank.sector.unique()); chosen=st.multiselect('Sectors',sectors,default=sectors)
+    use_pe=st.checkbox('Limit positive P/E'); max_pe=st.slider('Maximum P/E',5,100,30,disabled=not use_pe)
+    use_roe=st.checkbox('Minimum ROE'); min_roe=st.slider('ROE (%)',-30,60,10,disabled=not use_roe)/100
+    use_debt=st.checkbox('Maximum debt/equity'); max_debt=st.slider('Debt/equity (x)',0.,5.,1.5,.1,disabled=not use_debt)
+    use_growth=st.checkbox('Minimum revenue growth'); min_g=st.slider('Revenue growth (%)',-30,50,5,disabled=not use_growth)/100
+    use_fcf=st.checkbox('Minimum FCF yield'); min_fcf=st.slider('FCF yield (%)',-20,20,3,disabled=not use_fcf)/100
+    signal=st.selectbox('Research classification',['All','Potential BUY research','Potential SELL / avoid research','Further research'])
+    min_match=st.slider('Minimum match score',0,100,0)
+show=rank[rank.eligible & rank.sector.isin(chosen) & (rank.match_score>=min_match)].copy()
+if use_pe: show=show[show.pe<=max_pe]
+if use_roe: show=show[show.roe>=min_roe]
+if use_debt: show=show[show.debt_equity<=max_debt]
+if use_growth: show=show[show.revenue_growth>=min_g]
+if use_fcf: show=show[show.fcf_yield>=min_fcf]
+if signal!='All': show=show[show.research_signal==signal]
+
+def render_company_report(r,weights):
+    st.write(f"**{r['name']}** · {r['sector']} · {r['industry']}")
+    st.caption(f"Fiscal year: {r.get('fiscal_date','N/A')} | Price date: {r.get('price_date','N/A')} | Source: {r['source']}")
+    st.caption(f"{r.status} • {r.research_signal} • Coverage: {r.coverage:.0%} • Financial currency: {r.get('financial_currency','N/A')}")
+    if r.eligible: st.write(f'**Investor fit:** {match_band(r.match_score)}')
+    cs=st.columns(3)
+    for c,k,l in zip(cs,['match_score','quality_score','value_score'],['Match','Quality','Value']): c.metric(l,f'{r[k]:.1f}/100' if pd.notna(r[k]) else 'N/A')
+    factor=pd.DataFrame({'Factor':list(FACTORS),'Score':[r[k] for k in FACTORS],'Weight %':[weights[k]/sum(weights.values())*100 for k in FACTORS]})
+    st.dataframe(factor.round(1),hide_index=True,use_container_width=True)
+    if r.eligible:
+        st.bar_chart(factor.set_index('Factor')['Score'])
+        strongest=factor.sort_values('Score',ascending=False).iloc[0]; weakest=factor.sort_values('Score').iloc[0]
+        st.write(f"**Research conclusion:** strongest relative factor is {strongest.Factor} ({strongest.Score:.1f}/100); weakest is {weakest.Factor} ({weakest.Score:.1f}/100). Coverage {r.coverage:.0%}. Review raw ratios and risks before drawing a conclusion.")
+    report=pd.DataFrame([{'Metric':label,'Value':fmt(k,r.get(k))} for k,label in METRICS.items()]); st.dataframe(report,hide_index=True,use_container_width=True)
+    import json
+    try:
+        hist=pd.DataFrame(json.loads(r.history_json)); hist=hist.sort_values('date').set_index('date'); keys=['revenue','net_income','fcf']; st.subheader('Annual trends (reporting currency, millions)'); st.line_chart(hist[keys]/1e6)
+        st.subheader('Common-size income statement'); common=hist[['gross_profit','operating_income','net_income']].div(hist.revenue.where(hist.revenue>0),axis=0)*100; st.dataframe(common.round(2),use_container_width=True)
+        st.subheader('DuPont analysis'); st.write(f"Net margin {fmt('net_margin',r.get('net_margin'))} × asset turnover {fmt('asset_turnover',r.get('asset_turnover'))} × equity multiplier {fmt('equity_multiplier',r.get('equity_multiplier'))} = {fmt('roe',r.get('dupont_roe'))} ROE.")
+        details=json.loads(r.get('piotroski_detail','{}')); st.subheader('Piotroski tests (reported shares proxy)'); st.dataframe(pd.DataFrame([{'Test':k,'Result':'Unavailable' if v is None else 'Pass' if v else 'Fail'} for k,v in details.items()]),hide_index=True,use_container_width=True)
+    except Exception as e: st.info(f'Historical details unavailable: {e}')
+
+st.subheader('Your starting five')
+st.caption(f'{len(show)} eligible matches after filters • {len(rank)} collected companies. Match scores reflect research preferences, not expected returns.')
+if int(rank.eligible.sum())<50 or rank.loc[rank.eligible,'sector'].nunique()<5:
+    st.caption('Small reference universe: collect more diversified companies for stronger comparisons.')
+if show.empty:
+    st.info('No matches. Relax filters or check data coverage.')
+else:
+    for place,(_,r) in enumerate(show.head(5).iterrows(),1):
+        with st.container(border=True):
+            a,b,c=st.columns([1,3,2])
+            a.caption(f'DRAFT PICK #{place:02}')
+            a.metric('MATCH',f'{r.match_score:.1f}/100')
+            a.caption(match_band(r.match_score))
+            b.subheader(str(r.ticker))
+            b.write(r['name'])
+            b.caption(f"{r['sector']} · {r['industry']}")
+            q,v=c.columns(2)
+            q.metric('Quality',f'{r.quality_score:.0f}')
+            v.metric('Value',f'{r.value_score:.0f}')
+            best=sorted(FACTORS,key=lambda k:r[k]*weights[k],reverse=True)[:2]
+            st.write(f"**Why it matches:** {best[0]} ({r[best[0]]:.0f}/100) and {best[1]} ({r[best[1]]:.0f}/100) make the largest weighted contributions.")
+            st.caption(f"P/E: {fmt('pe',r.get('pe'))} · ROIC: {fmt('roic',r.get('roic'))} · FCF yield: {fmt('fcf_yield',r.get('fcf_yield'))}")
+            with st.expander(f'View full analysis — {r.ticker}',expanded=False):
+                render_company_report(r,weights)
+
+with st.expander('Full market rankings and screening results',expanded=False):
+    cols=st.columns(4)
+    for c,label,value in zip(cols,['Dataset companies','Rankable','Passing filters','Average match'],[len(rank),int(rank.eligible.sum()),len(show),f'{show.match_score.mean():.1f}' if len(show) else '—']): c.metric(label,value)
+    table=show[['ticker','name','sector','match_score','quality_score','value_score','pe','roe','revenue_growth','fcf_yield','coverage','research_signal']].copy()
+    for k in ('roe','revenue_growth','fcf_yield','coverage'): table[k]=table[k]*100
+    st.dataframe(table.round(2),hide_index=True,use_container_width=True,column_config={'match_score':st.column_config.NumberColumn('Match',format='%.1f'),'quality_score':'Quality','value_score':'Value','roe':'ROE %','revenue_growth':'Revenue growth %','fcf_yield':'FCF yield %','coverage':'Data coverage %'})
+    st.download_button('Export screened results',show.drop(columns=['history_json','piotroski_detail'],errors='ignore').to_csv(index=False),'stockdraft_rankings.csv','text/csv')
+
+with st.expander('Explore any company — detailed accounting report',expanded=False):
+    lookup=st.selectbox('Select company (includes unranked)',rank.ticker.tolist(),index=None,placeholder='Choose a ticker')
+    if lookup is not None:
+        if lookup in set(show.head(5).ticker):
+            st.info('This company is in your starting five. Open its full analysis above.')
+        else:
+            render_company_report(rank[rank.ticker==lookup].iloc[0],weights)
+
+with st.expander('View original profile weights and risk notes',expanded=False):
+    st.bar_chart(pd.Series(st.session_state.profile_weights,name='Weight %'))
+    st.write('Quiz weights:', st.session_state.profile_weights)
+    if st.session_state.get('profile_votes'):
+        st.write('**DNA preference votes (14 scored questions)**')
+        st.bar_chart(pd.Series(st.session_state.profile_votes,name='Votes').sort_values(ascending=False))
+        st.caption('All eight styles appear seven times; each pair competes three times. Ties are settled by your own preference. Two context questions do not affect DNA.')
+    for note in st.session_state.profile_notes: st.warning(note)
+    st.caption('The match score measures relative alignment with your research priorities, not expected return or probability of success.')
+
+with st.expander('Personalization audit — see the weights actually used',expanded=False):
     norm={k:100*v/sum(weights.values()) for k,v in weights.items()}
     st.dataframe(pd.DataFrame({'Factor':list(FACTORS),'Quiz %':[st.session_state.profile_weights[k] for k in FACTORS],'Active %':[round(norm[k],1) for k in FACTORS]}),hide_index=True,use_container_width=True)
     st.caption('Active weights are the actual scoring inputs. Retaking the quiz replaces any manual weight overrides.')
@@ -238,87 +346,11 @@ with st.expander('Personalization audit — see the weights actually used',expan
         st.caption('This is a cross-sectional ranking test, not a historical investment-return backtest. Similar results are possible when companies excel across factors.')
     if len(current)<50 or current.sector.nunique()<5:
         st.warning(f'Only {len(current)} eligible companies across {current.sector.nunique()} sectors. Add diversified batches for stronger comparisons. Existing fetched rows are retained.')
-with st.sidebar:
-    st.divider(); st.header('Screening filters')
-    sectors=sorted(rank.sector.unique()); chosen=st.multiselect('Sectors',sectors,default=sectors)
-    use_pe=st.checkbox('Limit positive P/E'); max_pe=st.slider('Maximum P/E',5,100,30,disabled=not use_pe)
-    use_roe=st.checkbox('Minimum ROE'); min_roe=st.slider('ROE (%)',-30,60,10,disabled=not use_roe)/100
-    use_debt=st.checkbox('Maximum debt/equity'); max_debt=st.slider('Debt/equity (x)',0.,5.,1.5,.1,disabled=not use_debt)
-    use_growth=st.checkbox('Minimum revenue growth'); min_g=st.slider('Revenue growth (%)',-30,50,5,disabled=not use_growth)/100
-    use_fcf=st.checkbox('Minimum FCF yield'); min_fcf=st.slider('FCF yield (%)',-20,20,3,disabled=not use_fcf)/100
-    signal=st.selectbox('Research classification',['All','Potential BUY research','Potential SELL / avoid research','Further research'])
-    min_match=st.slider('Minimum match score',0,100,0)
-show=rank[rank.eligible & rank.sector.isin(chosen) & (rank.match_score>=min_match)].copy()
-if use_pe: show=show[show.pe<=max_pe]
-if use_roe: show=show[show.roe>=min_roe]
-if use_debt: show=show[show.debt_equity<=max_debt]
-if use_growth: show=show[show.revenue_growth>=min_g]
-if use_fcf: show=show[show.fcf_yield>=min_fcf]
-if signal!='All': show=show[show.research_signal==signal]
-cols=st.columns(4)
-for c,label,value in zip(cols,['Dataset companies','Rankable','Passing filters','Average match'],[len(rank),int(rank.eligible.sum()),len(show),f'{show.match_score.mean():.1f}' if len(show) else '—']): c.metric(label,value)
 
-tab1,tab2,tab3,tab4=st.tabs(['Rankings','Company analysis','Data quality','Methodology'])
-with tab1:
-    st.subheader('Your starting five')
-    st.caption('Top five eligible companies under your current filters. Match tiers are descriptive, not buy/sell signals. Rankings depend on the loaded peer universe.')
-    if show.empty: st.info('No matches. Relax filters or lower the data coverage threshold.')
-    else:
-        for place,(_,r) in enumerate(show.head(5).iterrows(),1):
-            with st.container(border=True):
-                a,b,c=st.columns([1,2,2])
-                with a:
-                    st.caption(f'DRAFT PICK #{place:02}')
-                    st.metric('MATCH',f'{r.match_score:.1f}')
-                    st.caption(match_band(r.match_score))
-                    st.progress(float(r.match_score)/100)
-                with b:
-                    st.subheader(r.ticker)
-                    st.write(r['name'])
-                    st.caption(f"{r['sector']} · {r['industry']}")
-                    q,v=st.columns(2)
-                    q.metric('Quality',f'{r.quality_score:.0f}')
-                    v.metric('Value',f'{r.value_score:.0f}')
-                    st.caption(f'Research signal: {r.research_signal} · Coverage {r.coverage:.0%}')
-                with c:
-                    for k in FACTORS:
-                        st.caption(f'{k} · {r[k]:.0f}/100')
-                        st.progress(float(r[k])/100)
-                best=sorted(FACTORS,key=lambda k:r[k]*weights[k],reverse=True)[:2]
-                weak=min(FACTORS,key=lambda k:r[k])
-                st.write(f"**Why it matches:** {best[0]} ({r[best[0]]:.0f}/100) and {best[1]} ({r[best[1]]:.0f}/100) are its largest weighted score contributions.")
-                st.caption(f"Weakest relative factor: {weak} ({r[weak]:.0f}/100). ROIC: {fmt('roic',r.get('roic'))} · FCF yield: {fmt('fcf_yield',r.get('fcf_yield'))} · Revenue growth: {fmt('revenue_growth',r.get('revenue_growth'))}.")
-        st.subheader('Screened companies')
-        table=show[['ticker','name','sector','match_score','quality_score','value_score','pe','roe','revenue_growth','fcf_yield','coverage','research_signal']].copy()
-        for k in ('roe','revenue_growth','fcf_yield','coverage'): table[k]=table[k]*100
-        st.dataframe(table.round(2),hide_index=True,use_container_width=True,column_config={'match_score':st.column_config.NumberColumn('Match',format='%.1f'),'quality_score':'Quality','value_score':'Value','roe':'ROE %','revenue_growth':'Revenue growth %','fcf_yield':'FCF yield %','coverage':'Data coverage %'})
-    st.download_button('Export screened results',show.drop(columns=['history_json','piotroski_detail'],errors='ignore').to_csv(index=False),'stockdraft_rankings.csv','text/csv')
-with tab2:
-    st.subheader('Company accounting report')
-    lookup=st.selectbox('Select company (includes unranked)',rank.ticker.tolist())
-    r=rank[rank.ticker==lookup].iloc[0]
-    st.write(f"**{r['name']}** · {r['sector']} · {r['industry']}")
-    st.caption(f"Fiscal year: {r.get('fiscal_date','N/A')} | Price date: {r.get('price_date','N/A')} | Source: {r['source']}")
-    st.caption(f"{r.status} • {r.research_signal} • Financial currency: {r.get('financial_currency','N/A')}")
-    if r.eligible: st.write(f'**Investor fit:** {match_band(r.match_score)}')
-    cs=st.columns(3)
-    for c,k,l in zip(cs,['match_score','quality_score','value_score'],['Match','Quality','Value']): c.metric(l,f'{r[k]:.1f}/100' if pd.notna(r[k]) else 'N/A')
-    factor=pd.DataFrame({'Factor':list(FACTORS),'Score':[r[k] for k in FACTORS],'Weight %':[weights[k]/sum(weights.values())*100 for k in FACTORS]})
-    st.dataframe(factor.round(1),hide_index=True,use_container_width=True)
-    if r.eligible:
-        st.bar_chart(factor.set_index('Factor')['Score'])
-        strongest=factor.sort_values('Score',ascending=False).iloc[0]; weakest=factor.sort_values('Score').iloc[0]
-        st.write(f"**Research conclusion:** strongest relative factor is {strongest.Factor} ({strongest.Score:.1f}/100); weakest is {weakest.Factor} ({weakest.Score:.1f}/100). Coverage {r.coverage:.0%}. Review raw ratios and risks before drawing a conclusion.")
-    report=pd.DataFrame([{'Metric':label,'Value':fmt(k,r.get(k))} for k,label in METRICS.items()]); st.dataframe(report,hide_index=True,use_container_width=True)
-    import json
-    try:
-        hist=pd.DataFrame(json.loads(r.history_json)); hist=hist.sort_values('date').set_index('date'); keys=['revenue','net_income','fcf']; st.subheader('Annual trends (reporting currency, millions)'); st.line_chart(hist[keys]/1e6)
-        st.subheader('Common-size income statement'); common=hist[['gross_profit','operating_income','net_income']].div(hist.revenue.where(hist.revenue>0),axis=0)*100; st.dataframe(common.round(2),use_container_width=True)
-        st.subheader('DuPont analysis'); st.write(f"Net margin {fmt('net_margin',r.get('net_margin'))} × asset turnover {fmt('asset_turnover',r.get('asset_turnover'))} × equity multiplier {fmt('equity_multiplier',r.get('equity_multiplier'))} = {fmt('roe',r.get('dupont_roe'))} ROE.")
-        details=json.loads(r.get('piotroski_detail','{}')); st.subheader('Piotroski tests (reported shares proxy)'); st.dataframe(pd.DataFrame([{'Test':k,'Result':'Unavailable' if v is None else 'Pass' if v else 'Fail'} for k,v in details.items()]),hide_index=True,use_container_width=True)
-    except Exception as e: st.info(f'Historical details unavailable: {e}')
-with tab3:
+with st.expander('Data quality and collection issues',expanded=False):
     st.subheader('Data quality audit')
+    if source!='Fictional demo' and not errors.empty:
+        st.dataframe(errors,hide_index=True,use_container_width=True)
     st.caption('Collection timestamp, price date and fiscal date are distinct. Rows outside freshness/coverage limits are not ranked.')
     st.dataframe(rank.groupby('sector').agg(Collected=('ticker','size'),Rankable=('eligible','sum')).reset_index(),hide_index=True,use_container_width=True)
     st.dataframe(rank[['ticker','collected_at','price_date','fiscal_date','annual_periods','coverage','status']],hide_index=True,use_container_width=True)
@@ -326,7 +358,8 @@ with tab3:
     st.dataframe(rank[['ticker','source','fiscal_date','coverage','annual_periods','piotroski_tests','currency_match','tax_assumed','status']].round(2),hide_index=True,use_container_width=True)
     missing=pd.DataFrame({'Metric':[METRICS[k] for k in METRICS],'Missing %':[100*rank[k].isna().mean() if k in rank else 100 for k in METRICS]}); st.dataframe(missing.round(1),hide_index=True,use_container_width=True)
     if source!='Fictional demo': st.download_button('Export reusable raw metrics snapshot',base.to_csv(index=False),'financial_snapshot.csv','text/csv')
-with tab4:
+
+with st.expander('Financial methodology',expanded=False):
     st.subheader('How the scoring works')
     st.markdown('''- The quiz has 14 equally weighted preference questions, two unscored risk-context questions, and a user-selected tie-break if needed. Every DNA appears seven times and every pair competes three times. The winning DNA is determined by vote count, not by financial weight thresholds. Financial weights blend 65% winning-style template and 35% of the average templates of all selected answers. Weights sum to 100%. Manual changes override ranking weights, not the original DNA. Contrarian and aggressive growth profiles are limited proxies, not validated suitability or turnaround assessments.
 - Financial metrics are calculated from matched annual fiscal statements, not scraped precomputed ratios. Price/risk and market capitalization come from Yahoo Finance in Yahoo mode.
