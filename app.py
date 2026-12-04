@@ -1,22 +1,29 @@
-"""Streamlit entrypoint. V2.1: personalized investor experience and V1 accounting dashboard."""
+"""Streamlit entrypoint. V2.3: personalized investor experience and V1 accounting dashboard."""
 from pathlib import Path
 import pandas as pd
 import numpy as np
 import streamlit as st
 from engine import FACTORS,DEFAULT_WEIGHTS,METRICS,PERCENT,EXCLUDED,score_universe,demo_data,fmt,num
 from data import collect,tickers,parse_tickers
-from investor import QUESTIONS, assess, match_band
+from investor import QUESTIONS, assess, match_band, classify, votes, finalists, NAMES, MOTIVES
 
-st.set_page_config(page_title='StockDraft | V2.1',page_icon='📊',layout='wide')
+st.set_page_config(page_title='StockDraft | V2.3',page_icon='📊',layout='wide')
 st.title('StockDraft')
-st.caption('V2.1  /  Discover • Analyze • Draft  /  Educational research')
+st.caption('V2.3  /  Discover • Analyze • Draft  /  Educational research')
+if st.session_state.get('quiz_version') != '2.3':
+    # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
+    for key in list(st.session_state.keys()):
+        if key.startswith(('quiz_', 'w_', 'profile_')) or key in ('investor_profile','active_weights'):
+            del st.session_state[key]
+    st.session_state.quiz_version='2.3'
 if 'quiz_done' not in st.session_state: st.session_state.quiz_done=False
 if 'quiz_index' not in st.session_state: st.session_state.quiz_index=0
 if 'quiz_answers' not in st.session_state: st.session_state.quiz_answers={}
 
-def finish_quiz():
+def finish_quiz(tie_choice=None):
     a=[st.session_state.quiz_answers[i] for i in range(len(QUESTIONS))]
-    label,w,notes=assess(a)
+    label,w,notes=assess(a,tie_choice)
+    st.session_state.profile_votes=votes(a)
     st.session_state.investor_profile=label
     st.session_state.profile_weights=w
     st.session_state.profile_notes=notes
@@ -28,6 +35,7 @@ def skip_quiz():
     st.session_state.investor_profile='Guest / balanced'
     st.session_state.profile_weights=DEFAULT_WEIGHTS.copy()
     st.session_state.profile_notes=[]
+    st.session_state.profile_votes={}
     st.session_state.active_weights=DEFAULT_WEIGHTS.copy()
     for k in FACTORS: st.session_state.pop('w_'+k,None)
     st.session_state.quiz_done=True
@@ -36,14 +44,27 @@ def restart_quiz():
     st.session_state.quiz_done=False
     st.session_state.quiz_index=0
     st.session_state.quiz_answers={}
+    st.session_state.pop('quiz_tiebreak',None)
     for i in range(len(QUESTIONS)): st.session_state.pop('quiz_choice_'+str(i),None)
     for k in FACTORS: st.session_state.pop('w_'+k,None)
 
 if not st.session_state.quiz_done:
     i=st.session_state.quiz_index
+    if i==len(QUESTIONS):
+        answers=[st.session_state.quiz_answers[j] for j in range(len(QUESTIONS))]
+        tied=finalists(answers)
+        st.markdown('## One last trade-off')
+        st.caption('Your leading research styles tied. Choose what matters most to you; no random result is assigned.')
+        choice=st.radio('Which priority would you choose if you had to pick one?',tied,format_func=lambda n:MOTIVES[NAMES.index(n)],index=None,key='quiz_tiebreak')
+        if st.button('Back to last question'):
+            st.session_state.quiz_index-=1; st.rerun()
+        if st.button('Reveal profile',disabled=choice is None,type='primary'):
+            finish_quiz(choice); st.rerun()
+        st.button('Skip quiz / explore as guest',on_click=skip_quiz)
+        st.stop()
     q,options=QUESTIONS[i]
     st.markdown('## Build your investor DNA')
-    st.caption('15 questions • No right or wrong answers • No account required')
+    st.caption(f'{len(QUESTIONS)} questions + a tie-break if needed • No right or wrong answers')
     st.progress(i/len(QUESTIONS),text=f'Question {i+1} of {len(QUESTIONS)}')
     with st.container(border=True):
         st.subheader(q)
@@ -55,7 +76,10 @@ if not st.session_state.quiz_done:
             st.session_state.quiz_index=i-1; st.rerun()
         if c.button('Reveal profile' if i==len(QUESTIONS)-1 else 'Next',disabled=choice is None,type='primary'):
             st.session_state.quiz_answers[i]=choice
-            if i==len(QUESTIONS)-1: finish_quiz()
+            if i==len(QUESTIONS)-1:
+                answers=[st.session_state.quiz_answers[j] for j in range(len(QUESTIONS))]
+                if len(finalists(answers))==1: finish_quiz()
+                else: st.session_state.quiz_index=i+1
             else: st.session_state.quiz_index=i+1
             st.rerun()
     st.button('Skip quiz / explore as guest',on_click=skip_quiz)
@@ -67,10 +91,17 @@ with st.container(border=True):
     a.caption('YOUR INVESTOR DNA')
     a.subheader(st.session_state.investor_profile)
     a.write('Your quiz sets the initial scoring priorities. Adjust them anytime in the sidebar.')
+    if st.session_state.investor_profile != 'Guest / balanced':
+        top=sorted(st.session_state.profile_weights,key=st.session_state.profile_weights.get,reverse=True)[:2]
+        a.caption('Primary priorities: ' + ' · '.join(f'{k} ({st.session_state.profile_weights[k]}%)' for k in top))
     b.button('Retake quiz',on_click=restart_quiz)
     with st.expander('View original profile weights and risk notes'):
         st.bar_chart(pd.Series(st.session_state.profile_weights,name='Weight %'))
         st.write('Quiz weights:', st.session_state.profile_weights)
+        if st.session_state.get('profile_votes'):
+            st.write('**DNA preference votes (14 scored questions)**')
+            st.bar_chart(pd.Series(st.session_state.profile_votes,name='Votes').sort_values(ascending=False))
+            st.caption('All eight styles appear seven times; each pair competes three times. Ties are settled by your own preference. Two context questions do not affect DNA.')
         for note in st.session_state.profile_notes: st.warning(note)
         st.caption('The match score measures relative alignment with your research priorities, not expected return or probability of success.')
 ROOT=Path(__file__).resolve().parent
@@ -88,6 +119,13 @@ def read_snapshot(blob):
 
 SOURCES=['Fictional demo','Yahoo Finance — fetch batch','Yahoo Finance — CSV snapshot']
 DIVERSE=['AAPL','NVDA','MSFT','CRM','JNJ','LLY','ABT','CAT','UNP','WM','XOM','CVX','EOG','WMT','HD','MCD','TSLA','PG','KO','PEP','NEE','DUK','LIN','META','VZ']
+# Explicit mixed-industry candidate sets. These symbols are candidates, not validated data.
+DIVERSE_MORE=[
+ ['AMD','ADBE','AVGO','UNH','ABBV','MRK','GE','RTX','DE','COP','OXY','SLB','COST','LOW','TJX','NKE','SBUX','MDLZ','GIS','CL','SO','AEP','APD','FCX','DIS'],
+ ['QCOM','NOW','ORCL','PFE','ISRG','TMO','HON','ETN','CSX','DVN','MPC','KMI','TGT','ORLY','BKNG','GM','CMG','KMB','HSY','MNST','XEL','ED','SHW','NUE','NFLX'],
+ ['TXN','PANW','PLTR','REGN','DHR','SYK','LMT','PH','UPS','FANG','VLO','WMB','ROST','AZO','LULU','F','YUM','KHC','SJM','KR','WEC','AWK','ECL','NEM','TMUS'],
+ ['MU','DDOG','SNOW','GILD','BMY','MDT','NOC','ROK','FDX','EQT','PSX','TRGP','DG','BBY','UBER','RCL','DRI','CHD','SYY','PM','EXC','CEG','PPG','STLD','SPOT'],
+]
 def remember_source():
     st.session_state.saved_source=st.session_state.source_widget
 
@@ -109,8 +147,10 @@ with st.sidebar:
         u=tickers()
         mode=st.radio('Batch selection',['Diversified starter','Sequential universe','Custom tickers'])
         if mode=='Diversified starter':
-            selected=[t for t in DIVERSE if t in u and t not in EXCLUDED]
-            st.caption('25 candidates across industries; useful as a first comparison, not a full market sample.')
+            already=set(st.session_state.get('live_data',pd.DataFrame()).get('ticker',[]))
+            pool=list(dict.fromkeys(DIVERSE+[t for group in DIVERSE_MORE for t in group]))
+            selected=[t for t in pool if t in u and t not in EXCLUDED and t not in already][:25]
+            st.caption('Next unfetched mixed-industry candidates (up to 25). Fetch again for additional names; previously collected companies are retained. Use sequential or custom tickers after these candidates are exhausted.')
         elif mode=='Sequential universe':
             start=st.number_input('Starting index',0,len(u)-1,0); count=st.slider('Batch size',5,25,10)
             selected=u[start:start+count]
@@ -129,6 +169,7 @@ with st.sidebar:
                     if not new.empty:
                         old=st.session_state.get('live_data',pd.DataFrame()); st.session_state.live_data=pd.concat([old,new],ignore_index=True).drop_duplicates('ticker',keep='last')
                     st.session_state.live_errors=errors
+                    if not new.empty: st.rerun()
                 except Exception as e: st.error(f'Collection failed: {e}')
                 bar.empty()
         if st.button('Clear fetched session data'):
@@ -163,6 +204,8 @@ with st.expander('Personalization audit — see the weights actually used',expan
     norm={k:100*v/sum(weights.values()) for k,v in weights.items()}
     st.dataframe(pd.DataFrame({'Factor':list(FACTORS),'Quiz %':[st.session_state.profile_weights[k] for k in FACTORS],'Active %':[round(norm[k],1) for k in FACTORS]}),hide_index=True,use_container_width=True)
     st.caption('Active weights are the actual scoring inputs. Retaking the quiz replaces any manual weight overrides.')
+    if weights != st.session_state.profile_weights:
+        st.info('Active manual weight emphasis: '+classify(weights)+'. Your original quiz DNA is retained above.')
     # Reuse already calculated factor scores; keep the same eligible universe.
     baseline=rank.assign(balanced=sum(rank[k]*v/100 for k,v in DEFAULT_WEIGHTS.items())).loc[lambda d:d.eligible].sort_values('balanced',ascending=False)
     current=rank[rank.eligible]
@@ -172,6 +215,15 @@ with st.expander('Personalization audit — see the weights actually used',expan
     b.write('**Default top five (before filters)**')
     b.write(', '.join(baseline.ticker.head(5)) or 'None')
     st.caption(f'{len(set(current.ticker.head(5)) & set(baseline.ticker.head(5)))} shared names. Different preferences can legitimately select the same companies; no forced ranking changes.')
+    # Compare deliberately contrasting research preferences without changing user settings.
+    if len(current):
+        comparisons={'Defensive':dict(zip(FACTORS,[5,8,3,35,9,37,3])), 'Growth':dict(zip(FACTORS,[5,15,65,5,5,3,2])), 'Value':dict(zip(FACTORS,[55,12,5,12,10,4,2])), 'Income':dict(zip(FACTORS,[8,6,3,12,8,8,55]))}
+        rows=[]
+        for label,ww in comparisons.items():
+            sample=current.assign(test_score=sum(current[k]*v/100 for k,v in ww.items())).sort_values('test_score',ascending=False)
+            rows.append({'Test profile':label,'Top five (same dataset)':', '.join(sample.ticker.head(5)), 'Shared with your top five':len(set(sample.ticker.head(5)) & set(current.ticker.head(5)))})
+        st.write('**Contrasting profile diagnostic (before filters)**')
+        st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
     if len(current)<50 or current.sector.nunique()<5:
         st.warning(f'Only {len(current)} eligible companies across {current.sector.nunique()} sectors. Add diversified batches for stronger comparisons. Existing fetched rows are retained.')
 with st.sidebar:
@@ -260,7 +312,7 @@ with tab3:
     if source!='Fictional demo': st.download_button('Export reusable raw metrics snapshot',base.to_csv(index=False),'financial_snapshot.csv','text/csv')
 with tab4:
     st.subheader('How the scoring works')
-    st.markdown('''- The 15-question investor quiz maps each answer to seven transparent factor preferences; explicit objectives and trade-offs receive greater weight; horizon and loss capacity produce cautions separately. A power transformation emphasizes stronger preferences, with a 2% floor per factor; weights total 100. The closest illustrative archetype labels the profile. Manual weights override it without changing the original quiz profile.
+    st.markdown('''- The quiz has 14 equally weighted preference questions, two unscored risk-context questions, and a user-selected tie-break if needed. Every DNA appears seven times and every pair competes three times. The winning DNA is determined by vote count, not by financial weight thresholds. Financial weights blend 65% winning-style template and 35% of the average templates of all selected answers. Weights sum to 100%. Manual changes override ranking weights, not the original DNA. Contrarian and aggressive growth profiles are limited proxies, not validated suitability or turnaround assessments.
 - Financial metrics are calculated from matched annual fiscal statements, not scraped precomputed ratios. Price/risk and market capitalization come from Yahoo Finance in Yahoo mode.
 - Direction-adjusted percentile ranks use industry peers when at least five usable observations exist, then sector, then the screened database reference universe (not currently filtered rows). A tied group uses midranks.
 - Missing metrics receive 25/100; companies below the coverage threshold are not ranked. Banks, insurers and real estate are excluded, as are currency mismatches and fiscal data older than 550 days or live price dates older than 14 days.

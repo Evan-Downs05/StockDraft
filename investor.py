@@ -1,65 +1,77 @@
-"""Transparent educational preference mapping; no investment suitability assessment."""
-from engine import FACTORS, DEFAULT_WEIGHTS
+"""Balanced educational investor preference quiz. No suitability assessment."""
+from collections import Counter
+from engine import FACTORS
 
 F = list(FACTORS)
-# Each answer is mapped to a seven-factor preference vector, in FACTORS order.
-# No answer is objectively right or wrong. Horizon/risk capacity are separate cautions.
-V = (4,2,0,2,2,1,0)
-Q = (1,4,1,2,3,1,0)
-G = (0,2,5,1,1,0,0)
-D = (1,1,0,4,2,5,1)
-I = (1,1,0,2,1,2,5)
-B = (2,2,2,2,2,2,1)
-C = (4,1,3,2,2,0,0)
-A = (0,1,5,0,1,0,0)
+D,G,V,I,Q,A,C,B = range(8)
+NAMES = ['Defensive Investor','Growth Seeker','Value Hunter','Income Investor','Quality Investor','Aggressive Growth Investor','Contrarian Investor','Balanced Investor']
+# Fixed, interpretable research priorities, not forecasts or risk recommendations.
+ARCHETYPES = dict(zip(NAMES, [
+ (5,8,4,33,12,35,3), (9,19,43,8,12,6,3),
+ (46,13,7,12,13,6,3), (12,8,5,15,9,10,41),
+ (9,32,8,13,28,7,3), (5,13,68,3,5,3,3),
+ (37,7,27,12,10,5,2), (15,15,15,15,15,15,10)
+]))
+MOTIVES = ['Financial security and stability','Sustainable business expansion','A low price relative to fundamentals','Regular, sustainable cash distributions','Exceptional profitability and cash earnings','Exceptional expansion potential despite uncertainty','Neglected companies with evidence of recovery','A broad mix of financial strengths']
+# Four-way balanced blocks: each DNA appears 7 times, each pair 3 times.
+# All scored answers are exactly one vote. Option position has no effect.
 QUESTIONS = [
- ('What would make you most excited about an investment?', [('Finding a business selling below its worth',V),('Owning a company growing rapidly',G),('Owning a dependable business',D),('Receiving recurring cash income',I)]),
- ('When would you realistically need this money?', [('Within a year',D),('In 1–3 years',D),('In 3–5 years',B),('In 5–10+ years',G)]),
- ('A holding falls 20% in a month. What is your likely reaction?', [('I would struggle with the loss',D),('I would review the business before deciding',Q),('I could hold through volatility if the thesis is intact',G),('I would look for evidence that the market overreacted',C)]),
- ('Which business story appeals to you most?', [('A mature company returning cash to owners',I),('A company with durable competitive advantages',Q),('A business expanding into new markets',G),('An overlooked company recovering from a setback',C)]),
- ('What is your preferred balance between upside and uncertainty?', [('Preserving capital matters most',D),('A middle ground',B),('I accept larger swings for potential growth',A),('I accept uncertainty when the price appears attractive',V)]),
- ('How important are regular cash distributions?', [('Essential to my objective',I),('Nice to have, not essential',B),('I prefer reinvestment in the business',G),('I care more about how effectively cash is used',Q)]),
- ('What concerns you most about a company?', [('Paying too much for the stock',V),('Excessive debt or weak liquidity',D),('Weak future growth',G),('Profits that do not turn into cash',Q)]),
- ('Which track record would you prefer?', [('Consistent profits through economic cycles',D),('Increasing earnings and sales',G),('High returns on invested capital',Q),('Improving results despite low market expectations',C)]),
- ('Two businesses have similar growth. Which gets your attention?', [('The one trading at a cheaper price',V),('The one with better profitability',Q),('The one with less debt and steadier results',D),('The one returning more sustainable cash to owners',I)]),
- ('How do you feel about companies that reinvest most of their earnings?', [('Great if they can grow rapidly',G),('Great if returns on that investment are strong',Q),('I prefer predictable distributions',I),('I prefer a mix of reinvestment and distributions',B)]),
- ('What would you investigate first after disappointing results?', [('Whether the market price has overreacted',C),('Whether cash generation supports earnings',Q),('Whether the balance sheet can handle pressure',D),('Whether future growth prospects remain intact',G)]),
- ('Which best describes your experience and interest?', [('I want straightforward, established businesses',D),('I enjoy researching underappreciated companies',C),('I enjoy researching fast-changing businesses',A),('I like comparing several aspects of a company',B)]),
- ('If an investment lost value, what impact would it have on your essential expenses?', [('A serious impact',D),('Some impact',D),('Little impact',B),('No impact on essential expenses',B)]),
- ('Which trade-off sounds most acceptable?', [('Slower growth for stronger balance sheets',D),('Lower distributions for higher growth potential',G),('Unpopular businesses at reasonable prices',V),('Paying a fair price for exceptional business economics',Q)]),
- ('What is your primary goal for this research exercise?', [('Capital preservation and steadiness',D),('Long-term wealth growth',G),('Income generation',I),('A blend of value, quality and growth',B)]),
+ ('Which company would you research first?', [('A dependable company with manageable debt',D),('An established business at an attractive price',V),('A business with durable competitive advantages',Q),('An overlooked company with signs of recovery',C)]),
+ ('Which outcome would make your research most rewarding?', [('Regular cash distributions that can be sustained',I),('A broad combination of growth, value and quality',B),('Steady expansion in sales and earnings',G),('Exceptional expansion despite substantial uncertainty',A)]),
+ ('A business has a strong year. Which detail matters most to you?', [('Its return on invested capital remains exceptional',Q),('Its balance sheet becomes more resilient',D),('Its customer base and earnings keep expanding',G),('Its new product could dramatically expand its market',A)]),
+ ('Which opportunity would you most want to investigate?', [('A company with several reasonably strong financial attributes',B),('A business priced below a conservative estimate of worth',V),('A company returning reliable cash to shareholders',I),('A neglected business whose operating results are improving',C)]),
+ ('Which company would earn a place on your research shortlist?', [('A company with well-covered recurring dividends',I),('A steady business able to withstand a downturn',D),('A business that looks solid across several financial measures',B),('A business consistently converting profits into cash',Q)]),
+ ('Which finding would most encourage you to dig deeper?', [('The market appears to overlook evidence of a turnaround',C),('The company has a long runway for earnings growth',G),('The business trades at a discount to comparable firms',V),('A risky new market could multiply the business in size',A)]),
+ ('When comparing otherwise interesting companies, what matters most?', [('Consistent finances and smaller price swings',D),('An attractive price relative to sustainable cash flow',V),('Consistent increases in revenue and earnings',G),('Recurring distributions supported by cash flow',I)]),
+ ('Which investment thesis would you enjoy researching?', [('A business with an unusually large but uncertain growth opportunity',A),('A business with strengths across multiple financial categories',B),('A company with exceptional returns on capital',Q),('A company improving faster than pessimistic expectations',C)]),
+ ('What trade-off sounds most appealing?', [('Accept slower growth for stronger finances',D),('Accept limited growth for a meaningful valuation discount',V),('Accept less current income for unusually high expansion potential',A),('Avoid relying too heavily on any single financial attribute',B)]),
+ ('Which evidence would you most want to see in a financial report?', [('Strong margins and earnings backed by cash flow',Q),('Growth supported by recurring customer demand',G),('A credible recovery after previous disappointing results',C),('Cash flow sufficient to maintain distributions',I)]),
+ ('A stock has fallen sharply. Which reason would most justify further research?', [('Its earnings growth outlook remains intact',G),('Its finances and operating stability remain strong',D),('The market may have overreacted to a temporary setback',C),('Several fundamentals still look reasonable together',B)]),
+ ('Which business would you prefer to follow over the next few years?', [('One producing durable cash returns to shareholders',I),('One with exceptional but uncertain market expansion potential',A),('One trading below the value of its underlying cash flows',V),('One consistently generating high returns on capital',Q)]),
+ ('What would most strengthen your confidence in a research thesis?', [('Steady finances through difficult economic conditions',D),('Cash distributions that remain well covered',I),('A genuine operating recovery that others have overlooked',C),('Evidence that an ambitious expansion is starting to succeed',A)]),
+ ('What would you most like a research dashboard to highlight?', [('A rounded view of valuation, quality and growth',B),('Businesses steadily expanding sales and earnings',G),('Businesses with strong profitability and reliable earnings',Q),('Businesses trading cheaply relative to their fundamentals',V)]),
+ ('When might you need the money used in this hypothetical exercise?', [('Within a year',None),('In 1–3 years',None),('In 3–5 years',None),('In more than 5 years',None)]),
+ ('If a real investment fell substantially, could it affect essential expenses?', [('Yes, seriously',None),('Yes, somewhat',None),('Unlikely',None),('No',None)]),
 ]
-ARCHETYPES = {'Value Hunter':V,'Quality Investor':Q,'Growth Seeker':G,'Defensive Investor':D,'Income Investor':I,'Balanced Investor':B,'Contrarian Investor':C,'Aggressive Growth Investor':A}
+
+def votes(answers):
+    if len(answers)!=len(QUESTIONS) or any(not isinstance(a,int) or not 0<=a<len(q[1]) for a,q in zip(answers,QUESTIONS)):
+        raise ValueError(f'Answer all {len(QUESTIONS)} questions.')
+    counts=Counter(QUESTIONS[i][1][a][1] for i,a in enumerate(answers[:14]))
+    return {name:counts[j] for j,name in enumerate(NAMES)}
+
+def finalists(answers):
+    v=votes(answers); high=max(v.values())
+    return [name for name in NAMES if v[name]==high]
 
 def normalize(values):
     total=sum(values)
-    exact=[100*x/total for x in values]
-    rounded=[int(x) for x in exact]
-    for i in sorted(range(len(values)),key=lambda i:exact[i]-rounded[i],reverse=True)[:100-sum(rounded)]: rounded[i]+=1
-    return dict(zip(F,rounded))
+    if total<=0: raise ValueError('Positive weights required.')
+    exact=[100*x/total for x in values]; ints=[int(x) for x in exact]
+    for i in sorted(range(len(values)),key=lambda i:exact[i]-ints[i],reverse=True)[:100-sum(ints)]: ints[i]+=1
+    return dict(zip(F,ints))
 
-def assess(answers):
-    if len(answers)!=len(QUESTIONS) or any(not isinstance(a,int) or not 0<=a<len(q[1]) for a,q in zip(answers,QUESTIONS)):
-        raise ValueError('Answer all 15 questions.')
-    # Explicit investment objectives and trade-offs carry more influence than
-    # general preferences. Horizon and ability to absorb losses inform cautions,
-    # not a claim of investment suitability or a stock recommendation.
-    importance = [3,0,1,2,3,3,2,2,2,1,1,1,0,3,4]
-    raw=[sum(importance[i]*QUESTIONS[i][1][a][1][j] for i,a in enumerate(answers)) for j in range(len(F))]
-    profile=normalize(raw)
-    # Convex transformation separates strong preferences, with a 2% floor
-    # per factor so accounting fundamentals never disappear completely.
-    sharp=[(x/max(raw))**2.4 for x in raw]
-    remainder=[86*x/sum(sharp) for x in sharp]
-    ints=[int(x) for x in remainder]
-    for j in sorted(range(len(F)),key=lambda j:remainder[j]-ints[j],reverse=True)[:86-sum(ints)]: ints[j]+=1
-    w=dict(zip(F,[2+x for x in ints]))
-    label=min(ARCHETYPES,key=lambda k:sum((profile[f]-normalize(ARCHETYPES[k])[f])**2 for f in F))
-    cautions=[]
-    if answers[1]<=1: cautions.append('Short horizon: individual stocks can lose value when you need the money.')
-    if answers[12]<=1: cautions.append('Losses could affect essential expenses; this educational quiz cannot establish suitability.')
-    if answers[2]==0 or answers[4]==0: cautions.append('You prefer lower volatility, but even highly rated stocks can fall substantially.')
-    return label,w,cautions
+def classify(weights, answers=None):
+    # Manual weights do not change quiz DNA; this is only a nearest-template description.
+    if answers is not None:
+        tied=finalists(answers)
+        if len(tied)!=1: raise ValueError('Choose a tie-break preference.')
+        return tied[0]
+    w=normalize([weights[k] for k in F])
+    return min(NAMES,key=lambda n:sum((w[k]-x)**2 for k,x in zip(F,ARCHETYPES[n])))
+
+def assess(answers, tie_choice=None):
+    v=votes(answers); tied=finalists(answers)
+    if len(tied)>1 and tie_choice not in tied: raise ValueError('Choose a tie-break preference.')
+    label=tied[0] if len(tied)==1 else tie_choice
+    # 65% leading style; 35% individualized mixture from all fourteen choices.
+    w=normalize([.65*ARCHETYPES[label][j]+.35*sum(v[n]*ARCHETYPES[n][j] for n in NAMES)/14 for j in range(len(F))])
+    notes=[]
+    if answers[14]<=1: notes.append('Short horizon: individual stocks can lose value when you need the money.')
+    if answers[15]<=1: notes.append('Losses could affect essential expenses; this educational quiz cannot establish suitability.')
+    if label=='Aggressive Growth Investor': notes.append('Growth preference is not proof of risk capacity. This engine emphasizes measured growth, not speculative upside; it does not reward volatility.')
+    if label=='Contrarian Investor': notes.append('The ranking currently uses valuation and reported growth as proxies; it does not establish market sentiment or turnaround potential.')
+    return label,w,notes
 
 def match_band(score):
     if score>=90:return 'Elite match'
