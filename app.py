@@ -1,4 +1,4 @@
-"""Streamlit entrypoint. V2.3: personalized investor experience and V1 accounting dashboard."""
+"""Streamlit entrypoint. V3A: real-data-first database builder and eight-DNA diagnostic."""
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -6,10 +6,12 @@ import streamlit as st
 from engine import FACTORS,DEFAULT_WEIGHTS,METRICS,PERCENT,EXCLUDED,score_universe,demo_data,fmt,num
 from data import collect,tickers,parse_tickers
 from investor import QUESTIONS, assess, match_band, classify, votes, finalists, NAMES, MOTIVES
+from snapshot_tools import read_snapshot as validate_snapshot, merge_snapshots, next_batch, profile_diagnostic
+import hashlib
 
-st.set_page_config(page_title='StockDraft | V2.3',page_icon='📊',layout='wide')
+st.set_page_config(page_title='StockDraft | V3 — 1,000 stocks',page_icon='📊',layout='wide')
 st.title('StockDraft')
-st.caption('V2.3  /  Discover • Analyze • Draft  /  Educational research')
+st.caption('V3  /  Discover • Analyze • Draft  /  Educational research')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
     for key in list(st.session_state.keys()):
@@ -110,14 +112,9 @@ ROOT=Path(__file__).resolve().parent
 def cached_demo(): return demo_data()
 
 @st.cache_data(show_spinner=False)
-def read_snapshot(blob):
-    import io
-    d=pd.read_csv(io.BytesIO(blob)); required={'ticker','name','source','sector','industry','fiscal_date','price_date','currency_match','price','history_json','annual_periods','piotroski_tests','tax_assumed'} | set(METRICS)
-    if not required.issubset(d.columns): raise ValueError('Not a StockDraft snapshot; use CSV exported by the collector.')
-    if not d['source'].eq('Yahoo Finance').all(): raise ValueError('Snapshot must be labeled Yahoo Finance; provenance is not independently verified.')
-    return d[~d.ticker.astype(str).str.upper().isin(EXCLUDED)].drop_duplicates('ticker',keep='last')
+def read_snapshot(blob): return validate_snapshot(blob)
 
-SOURCES=['Fictional demo','Yahoo Finance — fetch batch','Yahoo Finance — CSV snapshot']
+SOURCES=['Yahoo Finance — real database','Fictional demo']
 DIVERSE=['AAPL','NVDA','MSFT','CRM','JNJ','LLY','ABT','CAT','UNP','WM','XOM','CVX','EOG','WMT','HD','MCD','TSLA','PG','KO','PEP','NEE','DUK','LIN','META','VZ']
 # Explicit mixed-industry candidate sets. These symbols are candidates, not validated data.
 DIVERSE_MORE=[
@@ -126,9 +123,6 @@ DIVERSE_MORE=[
  ['TXN','PANW','PLTR','REGN','DHR','SYK','LMT','PH','UPS','FANG','VLO','WMB','ROST','AZO','LULU','F','YUM','KHC','SJM','KR','WEC','AWK','ECL','NEM','TMUS'],
  ['MU','DDOG','SNOW','GILD','BMY','MDT','NOC','ROK','FDX','EQT','PSX','TRGP','DG','BBY','UBER','RCL','DRI','CHD','SYY','PM','EXC','CEG','PPG','STLD','SPOT'],
 ]
-def remember_source():
-    st.session_state.saved_source=st.session_state.source_widget
-
 def remember_weights():
     st.session_state.active_weights={k:st.session_state['w_'+k] for k in FACTORS}
 
@@ -136,46 +130,66 @@ def restore_weights():
     st.session_state.active_weights=st.session_state.profile_weights.copy()
     for k,v in st.session_state.active_weights.items(): st.session_state['w_'+k]=v
 
+# Seed from a permitted repository snapshot if present, then retain fetched/imported rows for this session.
+if 'v3a_initialized' not in st.session_state:
+    st.session_state.v3a_initialized=True
+    st.session_state.pop('source_widget',None)
+    st.session_state.pop('saved_source',None)
+if (ROOT/'financial_snapshot.csv').exists():
+    try:
+        blob=(ROOT/'financial_snapshot.csv').read_bytes()
+        stamp=hashlib.sha256(blob).hexdigest()
+        if st.session_state.get('repo_snapshot_hash')!=stamp:
+            st.session_state.live_data=merge_snapshots(st.session_state.get('live_data'),read_snapshot(blob))
+            st.session_state.repo_snapshot_hash=stamp
+    except Exception as e: st.error(f'Repository snapshot rejected: {e}')
 with st.sidebar:
     st.header('Data source')
-    if 'source_widget' not in st.session_state:
-        st.session_state.source_widget=st.session_state.get('saved_source',SOURCES[1] if 'live_data' in st.session_state else SOURCES[0])
-    source=st.radio('Select dataset',SOURCES,key='source_widget',on_change=remember_source)
-    st.session_state.saved_source=source
-    st.caption('The demo uses fictional financial statements. No fabricated data is used in Yahoo mode.')
-    if source=='Yahoo Finance — fetch batch':
-        u=tickers()
-        mode=st.radio('Batch selection',['Diversified starter','Sequential universe','Custom tickers'])
-        if mode=='Diversified starter':
-            already=set(st.session_state.get('live_data',pd.DataFrame()).get('ticker',[]))
-            pool=list(dict.fromkeys(DIVERSE+[t for group in DIVERSE_MORE for t in group]))
-            selected=[t for t in pool if t in u and t not in EXCLUDED and t not in already][:25]
-            st.caption('Next unfetched mixed-industry candidates (up to 25). Fetch again for additional names; previously collected companies are retained. Use sequential or custom tickers after these candidates are exhausted.')
-        elif mode=='Sequential universe':
-            start=st.number_input('Starting index',0,len(u)-1,0); count=st.slider('Batch size',5,25,10)
-            selected=u[start:start+count]
-        else:
-            custom=st.text_area('Custom US tickers (max 25 per batch)','',placeholder='AAPL, MSFT, AMZN')
-            selected=parse_tickers(custom)[:25]
-        st.caption(f'{len(selected)} selected of {len(u)} starter tickers; previously pitched symbols excluded.')
-        st.write(', '.join(selected))
-        if st.button('Fetch Yahoo data',type='primary'):
-            if not selected: st.warning('No valid allowed tickers.')
-            else:
-                bar=st.progress(0,text='Starting Yahoo requests…')
-                def update(i,n,s): bar.progress(i/max(n,1),text=f'{i}/{n} • {s}')
+    if st.session_state.get('source_widget') not in SOURCES:
+        st.session_state.source_widget=SOURCES[0]
+    source=st.radio('Select dataset',SOURCES,key='source_widget')
+    if source==SOURCES[0]:
+        st.caption('Real Yahoo Finance rows only. Download a checkpoint before closing or rebooting the app.')
+        upload=st.file_uploader('Resume from financial_snapshot.csv',type='csv',key='v3a_upload')
+        if upload:
+            blob=upload.getvalue(); stamp=hashlib.sha256(blob).hexdigest()
+            if st.session_state.get('uploaded_snapshot_hash')!=stamp:
                 try:
-                    new,errors=collect(selected,update)
-                    if not new.empty:
-                        old=st.session_state.get('live_data',pd.DataFrame()); st.session_state.live_data=pd.concat([old,new],ignore_index=True).drop_duplicates('ticker',keep='last')
-                    st.session_state.live_errors=errors
-                    if not new.empty: st.rerun()
-                except Exception as e: st.error(f'Collection failed: {e}')
-                bar.empty()
-        if st.button('Clear fetched session data'):
-            st.session_state.pop('live_data',None); st.session_state.pop('live_errors',None)
-    elif source=='Yahoo Finance — CSV snapshot':
-        upload=st.file_uploader('Upload collector snapshot',type='csv')
+                    st.session_state.live_data=merge_snapshots(st.session_state.get('live_data'),read_snapshot(blob))
+                    st.session_state.uploaded_snapshot_hash=stamp
+                    st.success('Snapshot merged successfully.')
+                except Exception as e: st.error(f'Snapshot rejected: {e}')
+        base=st.session_state.get('live_data',pd.DataFrame())
+        errors=st.session_state.get('live_errors',pd.DataFrame(columns=['ticker','issue']))
+        u=tickers(); pool=list(dict.fromkeys([t for t in DIVERSE+[t for group in DIVERSE_MORE for t in group] if t in u]+u))
+        st.metric('Collected companies',len(base))
+        st.caption(f'{len(set(base.get("ticker",[])) & set(u))}/{len(u)} universe candidates collected; custom tickers may be additional.')
+        if not base.empty:
+            st.download_button('Save financial database (CSV)',base.to_csv(index=False),'financial_snapshot.csv','text/csv',key='checkpoint')
+        mode=st.radio('Batch selection',['New companies','Retry unsuccessful','Refresh oldest','Custom tickers'])
+        count=st.slider('Companies per batch',5,25,15,5)
+        if mode=='Custom tickers':
+            custom=st.text_area('Custom US tickers','',placeholder='AAPL, MSFT, AMZN')
+            selected=parse_tickers(custom)[:count]
+        else: selected=next_batch(pool,base,errors,count,mode)
+        st.caption(f'Next {len(selected)} candidates: '+', '.join(selected))
+        if st.button('Fetch Yahoo data',type='primary',disabled=not selected):
+            bar=st.progress(0,text='Starting Yahoo requests…')
+            def update(i,n,s): bar.progress(i/max(n,1),text=f'{i}/{n} • {s}')
+            try:
+                new,issues=collect(selected,update,delay=.6)
+                st.session_state.live_data=merge_snapshots(base,new)
+                # Track latest failed attempts, without retrying failed symbols forever in new-company mode.
+                old=errors[~errors.ticker.isin(new.get('ticker',[]))]
+                st.session_state.live_errors=pd.concat([old,issues],ignore_index=True).drop_duplicates('ticker',keep='last')
+                st.session_state.fetch_message=f'{len(new)} company records collected; {len(issues)} issues in latest batch.'
+                st.rerun()
+            except Exception as e: st.error(f'Collection failed: {e}')
+            bar.empty()
+        if st.session_state.get('fetch_message'): st.info(st.session_state.fetch_message)
+        if not errors.empty:
+            st.download_button('Download collection issues',errors.to_csv(index=False),'collection_issues.csv','text/csv')
+    else: st.caption('Fictional data is isolated from your real database.')
     st.divider(); st.header('Scoring priorities')
     st.button('Restore profile weights',on_click=restore_weights)
     if 'active_weights' not in st.session_state: st.session_state.active_weights=st.session_state.profile_weights.copy()
@@ -186,18 +200,13 @@ with st.sidebar:
     min_cov=st.slider('Minimum metric coverage (%)',50,100,70,5)/100
 
 if source=='Fictional demo':
-    base=cached_demo(); st.warning('DEMO MODE — every company, price and financial statement is fictional. Switch to Yahoo Finance for research.')
-elif source=='Yahoo Finance — fetch batch':
+    base=cached_demo(); st.warning('DEMO MODE — every company, price and financial statement is fictional.')
+else:
     base=st.session_state.get('live_data',pd.DataFrame()); errors=st.session_state.get('live_errors',pd.DataFrame())
     if not errors.empty:
         with st.expander(f'Collection issues ({len(errors)})',expanded=base.empty): st.dataframe(errors,hide_index=True,use_container_width=True)
-else:
-    try:
-        blob=upload.getvalue() if upload else (ROOT/'financial_snapshot.csv').read_bytes() if (ROOT/'financial_snapshot.csv').exists() else None
-        base=read_snapshot(blob) if blob else pd.DataFrame()
-    except Exception as e: st.error(str(e)); base=pd.DataFrame()
 if base.empty:
-    st.info('No data loaded. Fetch a Yahoo batch, upload a collector snapshot or use demo mode.'); st.stop()
+    st.info('No real financial records loaded yet. Click Fetch Yahoo data in the sidebar to collect the first batch, or import a saved snapshot. No fictional data is substituted.'); st.stop()
 if not sum(weights.values()): st.error('Set at least one nonzero weight.'); st.stop()
 rank=score_universe(base,weights,min_cov)
 with st.expander('Personalization audit — see the weights actually used',expanded=True):
@@ -215,15 +224,18 @@ with st.expander('Personalization audit — see the weights actually used',expan
     b.write('**Default top five (before filters)**')
     b.write(', '.join(baseline.ticker.head(5)) or 'None')
     st.caption(f'{len(set(current.ticker.head(5)) & set(baseline.ticker.head(5)))} shared names. Different preferences can legitimately select the same companies; no forced ranking changes.')
-    # Compare deliberately contrasting research preferences without changing user settings.
-    if len(current):
-        comparisons={'Defensive':dict(zip(FACTORS,[5,8,3,35,9,37,3])), 'Growth':dict(zip(FACTORS,[5,15,65,5,5,3,2])), 'Value':dict(zip(FACTORS,[55,12,5,12,10,4,2])), 'Income':dict(zip(FACTORS,[8,6,3,12,8,8,55]))}
-        rows=[]
-        for label,ww in comparisons.items():
-            sample=current.assign(test_score=sum(current[k]*v/100 for k,v in ww.items())).sort_values('test_score',ascending=False)
-            rows.append({'Test profile':label,'Top five (same dataset)':', '.join(sample.ticker.head(5)), 'Shared with your top five':len(set(sample.ticker.head(5)) & set(current.ticker.head(5)))})
-        st.write('**Contrasting profile diagnostic (before filters)**')
-        st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
+    # Compare all eight fixed research templates on identical financial inputs.
+    profiles,overlap,corr=profile_diagnostic(rank)
+    if not profiles.empty:
+        st.write('**All eight investor DNAs — ranking sensitivity test**')
+        st.dataframe(profiles,hide_index=True,use_container_width=True)
+        st.caption('Uses the eight fixed DNA templates, not your individual 65/35 blended quiz profile. Same eligible universe and factor scores, before filters.')
+        st.write('**Top-five overlap (number of shared tickers)**')
+        st.dataframe(overlap,use_container_width=True)
+        st.write('**Full ranking similarity (Spearman correlation)**')
+        st.dataframe(corr.round(2),use_container_width=True)
+        st.download_button('Download eight-DNA test results',profiles.to_csv(index=False),'dna_ranking_test.csv','text/csv')
+        st.caption('This is a cross-sectional ranking test, not a historical investment-return backtest. Similar results are possible when companies excel across factors.')
     if len(current)<50 or current.sector.nunique()<5:
         st.warning(f'Only {len(current)} eligible companies across {current.sector.nunique()} sectors. Add diversified batches for stronger comparisons. Existing fetched rows are retained.')
 with st.sidebar:
@@ -307,6 +319,10 @@ with tab2:
     except Exception as e: st.info(f'Historical details unavailable: {e}')
 with tab3:
     st.subheader('Data quality audit')
+    st.caption('Collection timestamp, price date and fiscal date are distinct. Rows outside freshness/coverage limits are not ranked.')
+    st.dataframe(rank.groupby('sector').agg(Collected=('ticker','size'),Rankable=('eligible','sum')).reset_index(),hide_index=True,use_container_width=True)
+    st.dataframe(rank[['ticker','collected_at','price_date','fiscal_date','annual_periods','coverage','status']],hide_index=True,use_container_width=True)
+
     st.dataframe(rank[['ticker','source','fiscal_date','coverage','annual_periods','piotroski_tests','currency_match','tax_assumed','status']].round(2),hide_index=True,use_container_width=True)
     missing=pd.DataFrame({'Metric':[METRICS[k] for k in METRICS],'Missing %':[100*rank[k].isna().mean() if k in rank else 100 for k in METRICS]}); st.dataframe(missing.round(1),hide_index=True,use_container_width=True)
     if source!='Fictional demo': st.download_button('Export reusable raw metrics snapshot',base.to_csv(index=False),'financial_snapshot.csv','text/csv')
