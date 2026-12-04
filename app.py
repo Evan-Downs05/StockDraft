@@ -12,9 +12,9 @@ from visual import CSS, BRAND, draft_percentiles, profile_card, stock_card
 from advanced_ui import valuation_panel, research_panel, alternative_panel, compare_panel
 from auto_collect import ServerCache, automatic_scan, TARGET, ATTEMPT_LIMIT, rankable_count
 
-st.set_page_config(page_title='StockDraft | V3B — 1,000 stocks',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
+st.set_page_config(page_title='StockDraft | V3C — 1,000 stocks',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
 st.markdown(CSS,unsafe_allow_html=True)
-st.markdown(BRAND.replace("V3.3","V3B"),unsafe_allow_html=True)
+st.markdown(BRAND.replace("V3.3","V3C"),unsafe_allow_html=True)
 st.caption('Educational equity research · 1,000 candidate companies')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
@@ -295,6 +295,9 @@ if signal!='All': show=show[show.research_signal==signal]
 
 def render_company_report(r,weights):
     st.write(f"**{r['name']}** · {r['sector']} · {r['industry']}")
+    summary=r.get('business_summary')
+    if isinstance(summary,str) and summary.strip():
+        with st.expander('About the business — Yahoo Finance',expanded=False): st.text(summary)
     st.caption(f"Fiscal year: {r.get('fiscal_date','N/A')} | Price date: {r.get('price_date','N/A')} | Source: {r['source']}")
     st.caption(f"{r.status} • {r.research_signal} • Coverage: {r.coverage:.0%} • Financial currency: {r.get('financial_currency','N/A')}")
     if r.eligible: st.write(f'**Investor fit:** {match_band(r.match_score)}')
@@ -320,7 +323,10 @@ def render_company_report(r,weights):
 
 st.subheader('Your starting five')
 st.caption(f'{len(show)} matches after filters • {int(rank.eligible.sum())} eligible reference companies • {len(rank)} collected records.')
-st.caption('Draft rating = percentile of original match among eligible companies before filters. FIT = original weighted financial score. Neither is a return forecast or probability of success.')
+st.caption('Draft percentile shows where a stock ranks in the collected universe. Fit measures alignment with your preferences. Neither predicts investment success.')
+with st.expander('What do the ratings mean?',expanded=False):
+    st.write('**Draft percentile:** how highly a stock ranks among eligible companies before filters. **Fit:** weighted financial score using your priorities. **Quality:** profitability, financial strength, earnings quality and stability. **Value:** relative valuation score, not a fair-value estimate. All scores are relative, not probabilities.')
+    st.caption('Company descriptions use available Yahoo Finance metadata or the recorded industry classification. Growth signals are historical; see the full analysis for adjustable future valuation scenarios.')
 if int(rank.eligible.sum())<50 or rank.loc[rank.eligible,'sector'].nunique()<5:
     st.caption('Small reference universe: collect more diversified companies for stronger comparisons.')
 if show.empty:
@@ -330,7 +336,7 @@ else:
         best=sorted(FACTORS,key=lambda k:r[k]*weights[k],reverse=True)[:2]
         reason=f"Why it fits: {best[0]} ({r[best[0]]:.0f}/100) and {best[1]} ({r[best[1]]:.0f}/100) contribute most to your weighted fit."
         ratios=f"P/E: {fmt('pe',r.get('pe'))} · ROIC: {fmt('roic',r.get('roic'))} · FCF yield: {fmt('fcf_yield',r.get('fcf_yield'))}"
-        st.markdown(stock_card(r,place,match_band(r.match_score),reason,ratios),unsafe_allow_html=True)
+        st.markdown(stock_card(r,place,match_band(r.match_score),reason,ratios,weights=weights),unsafe_allow_html=True)
         with st.expander(f'View full analysis — {r.ticker}',expanded=False):
             render_company_report(r,weights)
 

@@ -40,7 +40,7 @@ def collect(symbols,progress=None,delay=.35):
             if not np.isfinite(num(annual[0]['revenue'])): raise ValueError('Latest annual revenue missing')
             if not np.isfinite(num(market.get('price'))): raise ValueError('No usable closing price')
             record=calculate(annual,market)
-            rows.append(dict(ticker=s,name=info.get('longName') or info.get('shortName') or s,sector=sector,industry=info.get('industry') or 'Unknown',source='Yahoo Finance',currency=currency,financial_currency=fc,price_date=market.get('price_date',''),collected_at=datetime.now(timezone.utc).isoformat(),**record))
+            rows.append(dict(ticker=s,name=info.get('longName') or info.get('shortName') or s,sector=sector,industry=info.get('industry') or 'Unknown',source='Yahoo Finance',business_summary=str(info.get('longBusinessSummary') or '')[:4000],currency=currency,financial_currency=fc,price_date=market.get('price_date',''),collected_at=datetime.now(timezone.utc).isoformat(),**record))
         except Exception as e:
             msg=f'{type(e).__name__}: {e}'[:500]; errors.append({'ticker':s,'issue':msg})
             if 'ratelimit' in msg.lower() or 'too many requests' in msg.lower() or '429' in msg:
