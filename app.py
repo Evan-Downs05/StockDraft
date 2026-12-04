@@ -1,4 +1,4 @@
-"""Streamlit entrypoint. V2: personalized investor experience and V1 accounting dashboard."""
+"""Streamlit entrypoint. V2.1: personalized investor experience and V1 accounting dashboard."""
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -7,9 +7,9 @@ from engine import FACTORS,DEFAULT_WEIGHTS,METRICS,PERCENT,EXCLUDED,score_univer
 from data import collect,tickers,parse_tickers
 from investor import QUESTIONS, assess, match_band
 
-st.set_page_config(page_title='StockDraft | V2',page_icon='📊',layout='wide')
+st.set_page_config(page_title='StockDraft | V2.1',page_icon='📊',layout='wide')
 st.title('StockDraft')
-st.caption('V2  /  Discover • Analyze • Draft  /  Educational research')
+st.caption('V2.1  /  Discover • Analyze • Draft  /  Educational research')
 if 'quiz_done' not in st.session_state: st.session_state.quiz_done=False
 if 'quiz_index' not in st.session_state: st.session_state.quiz_index=0
 if 'quiz_answers' not in st.session_state: st.session_state.quiz_answers={}
@@ -20,14 +20,16 @@ def finish_quiz():
     st.session_state.investor_profile=label
     st.session_state.profile_weights=w
     st.session_state.profile_notes=notes
-    for k,v in w.items(): st.session_state['w_'+k]=v
+    st.session_state.active_weights=w.copy()
+    for k in FACTORS: st.session_state.pop('w_'+k,None)
     st.session_state.quiz_done=True
 
 def skip_quiz():
     st.session_state.investor_profile='Guest / balanced'
     st.session_state.profile_weights=DEFAULT_WEIGHTS.copy()
     st.session_state.profile_notes=[]
-    for k,v in DEFAULT_WEIGHTS.items(): st.session_state['w_'+k]=v
+    st.session_state.active_weights=DEFAULT_WEIGHTS.copy()
+    for k in FACTORS: st.session_state.pop('w_'+k,None)
     st.session_state.quiz_done=True
 
 def restart_quiz():
@@ -35,6 +37,7 @@ def restart_quiz():
     st.session_state.quiz_index=0
     st.session_state.quiz_answers={}
     for i in range(len(QUESTIONS)): st.session_state.pop('quiz_choice_'+str(i),None)
+    for k in FACTORS: st.session_state.pop('w_'+k,None)
 
 if not st.session_state.quiz_done:
     i=st.session_state.quiz_index
@@ -67,6 +70,7 @@ with st.container(border=True):
     b.button('Retake quiz',on_click=restart_quiz)
     with st.expander('View original profile weights and risk notes'):
         st.bar_chart(pd.Series(st.session_state.profile_weights,name='Weight %'))
+        st.write('Quiz weights:', st.session_state.profile_weights)
         for note in st.session_state.profile_notes: st.warning(note)
         st.caption('The match score measures relative alignment with your research priorities, not expected return or probability of success.')
 ROOT=Path(__file__).resolve().parent
@@ -82,14 +86,37 @@ def read_snapshot(blob):
     if not d['source'].eq('Yahoo Finance').all(): raise ValueError('Snapshot must be labeled Yahoo Finance; provenance is not independently verified.')
     return d[~d.ticker.astype(str).str.upper().isin(EXCLUDED)].drop_duplicates('ticker',keep='last')
 
+SOURCES=['Fictional demo','Yahoo Finance — fetch batch','Yahoo Finance — CSV snapshot']
+DIVERSE=['AAPL','NVDA','MSFT','CRM','JNJ','LLY','ABT','CAT','UNP','WM','XOM','CVX','EOG','WMT','HD','MCD','TSLA','PG','KO','PEP','NEE','DUK','LIN','META','VZ']
+def remember_source():
+    st.session_state.saved_source=st.session_state.source_widget
+
+def remember_weights():
+    st.session_state.active_weights={k:st.session_state['w_'+k] for k in FACTORS}
+
+def restore_weights():
+    st.session_state.active_weights=st.session_state.profile_weights.copy()
+    for k,v in st.session_state.active_weights.items(): st.session_state['w_'+k]=v
+
 with st.sidebar:
     st.header('Data source')
-    source=st.radio('Select dataset',['Fictional demo','Yahoo Finance — fetch batch','Yahoo Finance — CSV snapshot'],index=1 if 'live_data' in st.session_state else 0)
+    if 'source_widget' not in st.session_state:
+        st.session_state.source_widget=st.session_state.get('saved_source',SOURCES[1] if 'live_data' in st.session_state else SOURCES[0])
+    source=st.radio('Select dataset',SOURCES,key='source_widget',on_change=remember_source)
+    st.session_state.saved_source=source
     st.caption('The demo uses fictional financial statements. No fabricated data is used in Yahoo mode.')
     if source=='Yahoo Finance — fetch batch':
-        u=tickers(); start=st.number_input('Starting index',0,len(u)-1,0); count=st.slider('Batch size',5,25,10)
-        custom=st.text_area('Optional custom US tickers (max 25 per batch)','',placeholder='AAPL, MSFT, AMZN')
-        selected=parse_tickers(custom)[:25] if custom.strip() else u[start:start+count]
+        u=tickers()
+        mode=st.radio('Batch selection',['Diversified starter','Sequential universe','Custom tickers'])
+        if mode=='Diversified starter':
+            selected=[t for t in DIVERSE if t in u and t not in EXCLUDED]
+            st.caption('25 candidates across industries; useful as a first comparison, not a full market sample.')
+        elif mode=='Sequential universe':
+            start=st.number_input('Starting index',0,len(u)-1,0); count=st.slider('Batch size',5,25,10)
+            selected=u[start:start+count]
+        else:
+            custom=st.text_area('Custom US tickers (max 25 per batch)','',placeholder='AAPL, MSFT, AMZN')
+            selected=parse_tickers(custom)[:25]
         st.caption(f'{len(selected)} selected of {len(u)} starter tickers; previously pitched symbols excluded.')
         st.write(', '.join(selected))
         if st.button('Fetch Yahoo data',type='primary'):
@@ -109,11 +136,11 @@ with st.sidebar:
     elif source=='Yahoo Finance — CSV snapshot':
         upload=st.file_uploader('Upload collector snapshot',type='csv')
     st.divider(); st.header('Scoring priorities')
-    if st.button('Restore profile weights'):
-        for k,v in st.session_state.profile_weights.items(): st.session_state['w_'+k]=v
-    for k,v in st.session_state.profile_weights.items():
+    st.button('Restore profile weights',on_click=restore_weights)
+    if 'active_weights' not in st.session_state: st.session_state.active_weights=st.session_state.profile_weights.copy()
+    for k,v in st.session_state.active_weights.items():
         if 'w_'+k not in st.session_state: st.session_state['w_'+k]=v
-    weights={k:st.slider(k,0,100,key='w_'+k) for k in DEFAULT_WEIGHTS}
+    weights={k:st.slider(k,0,100,key='w_'+k,on_change=remember_weights) for k in DEFAULT_WEIGHTS}
     st.caption('Weights automatically normalize to 100%.')
     min_cov=st.slider('Minimum metric coverage (%)',50,100,70,5)/100
 
@@ -132,6 +159,21 @@ if base.empty:
     st.info('No data loaded. Fetch a Yahoo batch, upload a collector snapshot or use demo mode.'); st.stop()
 if not sum(weights.values()): st.error('Set at least one nonzero weight.'); st.stop()
 rank=score_universe(base,weights,min_cov)
+with st.expander('Personalization audit — see the weights actually used',expanded=True):
+    norm={k:100*v/sum(weights.values()) for k,v in weights.items()}
+    st.dataframe(pd.DataFrame({'Factor':list(FACTORS),'Quiz %':[st.session_state.profile_weights[k] for k in FACTORS],'Active %':[round(norm[k],1) for k in FACTORS]}),hide_index=True,use_container_width=True)
+    st.caption('Active weights are the actual scoring inputs. Retaking the quiz replaces any manual weight overrides.')
+    # Reuse already calculated factor scores; keep the same eligible universe.
+    baseline=rank.assign(balanced=sum(rank[k]*v/100 for k,v in DEFAULT_WEIGHTS.items())).loc[lambda d:d.eligible].sort_values('balanced',ascending=False)
+    current=rank[rank.eligible]
+    a,b=st.columns(2)
+    a.write('**Personalized top five (before filters)**')
+    a.write(', '.join(current.ticker.head(5)) or 'None')
+    b.write('**Default top five (before filters)**')
+    b.write(', '.join(baseline.ticker.head(5)) or 'None')
+    st.caption(f'{len(set(current.ticker.head(5)) & set(baseline.ticker.head(5)))} shared names. Different preferences can legitimately select the same companies; no forced ranking changes.')
+    if len(current)<50 or current.sector.nunique()<5:
+        st.warning(f'Only {len(current)} eligible companies across {current.sector.nunique()} sectors. Add diversified batches for stronger comparisons. Existing fetched rows are retained.')
 with st.sidebar:
     st.divider(); st.header('Screening filters')
     sectors=sorted(rank.sector.unique()); chosen=st.multiselect('Sectors',sectors,default=sectors)
@@ -218,7 +260,7 @@ with tab3:
     if source!='Fictional demo': st.download_button('Export reusable raw metrics snapshot',base.to_csv(index=False),'financial_snapshot.csv','text/csv')
 with tab4:
     st.subheader('How the scoring works')
-    st.markdown('''- The 15-question investor quiz maps each answer to seven transparent factor preferences; the combined vector plus a small baseline is normalized to 100. The closest illustrative archetype labels the profile. Manual weights override it without changing the original quiz profile.
+    st.markdown('''- The 15-question investor quiz maps each answer to seven transparent factor preferences; explicit objectives and trade-offs receive greater weight; horizon and loss capacity produce cautions separately. A power transformation emphasizes stronger preferences, with a 2% floor per factor; weights total 100. The closest illustrative archetype labels the profile. Manual weights override it without changing the original quiz profile.
 - Financial metrics are calculated from matched annual fiscal statements, not scraped precomputed ratios. Price/risk and market capitalization come from Yahoo Finance in Yahoo mode.
 - Direction-adjusted percentile ranks use industry peers when at least five usable observations exist, then sector, then the screened database reference universe (not currently filtered rows). A tied group uses midranks.
 - Missing metrics receive 25/100; companies below the coverage threshold are not ranked. Banks, insurers and real estate are excluded, as are currency mismatches and fiscal data older than 550 days or live price dates older than 14 days.

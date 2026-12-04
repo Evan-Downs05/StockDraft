@@ -41,9 +41,19 @@ def normalize(values):
 def assess(answers):
     if len(answers)!=len(QUESTIONS) or any(not isinstance(a,int) or not 0<=a<len(q[1]) for a,q in zip(answers,QUESTIONS)):
         raise ValueError('Answer all 15 questions.')
-    raw=[sum(QUESTIONS[i][1][a][1][j] for i,a in enumerate(answers)) for j in range(len(F))]
-    # Small baseline keeps every accounting factor represented.
-    w=normalize([x+3 for x in raw]); profile=normalize(raw)
+    # Explicit investment objectives and trade-offs carry more influence than
+    # general preferences. Horizon and ability to absorb losses inform cautions,
+    # not a claim of investment suitability or a stock recommendation.
+    importance = [3,0,1,2,3,3,2,2,2,1,1,1,0,3,4]
+    raw=[sum(importance[i]*QUESTIONS[i][1][a][1][j] for i,a in enumerate(answers)) for j in range(len(F))]
+    profile=normalize(raw)
+    # Convex transformation separates strong preferences, with a 2% floor
+    # per factor so accounting fundamentals never disappear completely.
+    sharp=[(x/max(raw))**2.4 for x in raw]
+    remainder=[86*x/sum(sharp) for x in sharp]
+    ints=[int(x) for x in remainder]
+    for j in sorted(range(len(F)),key=lambda j:remainder[j]-ints[j],reverse=True)[:86-sum(ints)]: ints[j]+=1
+    w=dict(zip(F,[2+x for x in ints]))
     label=min(ARCHETYPES,key=lambda k:sum((profile[f]-normalize(ARCHETYPES[k])[f])**2 for f in F))
     cautions=[]
     if answers[1]<=1: cautions.append('Short horizon: individual stocks can lose value when you need the money.')
