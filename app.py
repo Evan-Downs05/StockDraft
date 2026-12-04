@@ -1,4 +1,4 @@
-"""Streamlit entrypoint. V3.2: recommendation-first layout and checkpointed collection."""
+"""Streamlit entrypoint. V3.3: game-style presentation and transparent draft percentile."""
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -8,11 +8,13 @@ from data import collect,tickers,parse_tickers
 from investor import QUESTIONS, assess, match_band, classify, votes, finalists, NAMES, MOTIVES
 from snapshot_tools import read_snapshot as validate_snapshot, merge_snapshots, next_batch, profile_diagnostic
 import hashlib
+from visual import CSS, BRAND, draft_percentiles, profile_card, stock_card
 from auto_collect import ServerCache, automatic_scan, TARGET, ATTEMPT_LIMIT, rankable_count
 
-st.set_page_config(page_title='StockDraft | V3.2 — 1,000 stocks',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
-st.title('StockDraft')
-st.caption('V3.2  /  Discover • Analyze • Draft  /  Educational research')
+st.set_page_config(page_title='StockDraft | V3.3 — 1,000 stocks',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
+st.markdown(CSS,unsafe_allow_html=True)
+st.markdown(BRAND,unsafe_allow_html=True)
+st.caption('Educational equity research · 1,000 candidate companies')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
     for key in list(st.session_state.keys()):
@@ -89,15 +91,9 @@ if not st.session_state.quiz_done:
     st.caption('This quiz describes research preferences only. It is not a suitability assessment or investment advice.')
     st.stop()
 
-with st.container(border=True):
-    a,b=st.columns([3,1])
-    a.caption('YOUR INVESTOR DNA')
-    a.subheader(st.session_state.investor_profile)
-    a.write('Your quiz sets the initial scoring priorities. Your stock matches are calculated automatically. Advanced preferences are in the sidebar.')
-    if st.session_state.investor_profile != 'Guest / balanced':
-        top=sorted(st.session_state.profile_weights,key=st.session_state.profile_weights.get,reverse=True)[:2]
-        a.caption('Primary priorities: ' + ' · '.join(f'{k} ({st.session_state.profile_weights[k]}%)' for k in top))
-    b.button('Retake quiz',on_click=restart_quiz)
+priorities=sorted(st.session_state.profile_weights.items(),key=lambda item:item[1],reverse=True)[:2]
+st.markdown(profile_card(st.session_state.investor_profile,priorities,st.session_state.investor_profile=='Guest / balanced'),unsafe_allow_html=True)
+st.button('Retake assessment',on_click=restart_quiz)
 ROOT=Path(__file__).resolve().parent
 
 @st.cache_data(ttl=3600,show_spinner=False)
@@ -277,7 +273,7 @@ if base.empty:
         with st.expander(f'Collection issues ({len(errors)})',expanded=False): st.dataframe(errors,hide_index=True,use_container_width=True)
     st.info('No real financial records are available yet. Retry the automatic search when available, or restore a saved snapshot in Advanced data controls. No fictional data is substituted.'); st.stop()
 if not sum(weights.values()): st.error('Set at least one nonzero weight.'); st.stop()
-rank=score_universe(base,weights,min_cov)
+rank=draft_percentiles(score_universe(base,weights,min_cov))
 with st.sidebar:
     with st.expander('Advanced screening filters',expanded=False):
         sectors=sorted(rank.sector.unique()); chosen=st.multiselect('Sectors',sectors,default=sectors)
@@ -301,8 +297,8 @@ def render_company_report(r,weights):
     st.caption(f"Fiscal year: {r.get('fiscal_date','N/A')} | Price date: {r.get('price_date','N/A')} | Source: {r['source']}")
     st.caption(f"{r.status} • {r.research_signal} • Coverage: {r.coverage:.0%} • Financial currency: {r.get('financial_currency','N/A')}")
     if r.eligible: st.write(f'**Investor fit:** {match_band(r.match_score)}')
-    cs=st.columns(3)
-    for c,k,l in zip(cs,['match_score','quality_score','value_score'],['Match','Quality','Value']): c.metric(l,f'{r[k]:.1f}/100' if pd.notna(r[k]) else 'N/A')
+    cs=st.columns(4)
+    for c,k,l in zip(cs,['draft_rating','match_score','quality_score','value_score'],['Draft percentile','Fundamental fit','Quality','Value']): c.metric(l,f'{r[k]:.1f}/100' if pd.notna(r[k]) else 'N/A')
     factor=pd.DataFrame({'Factor':list(FACTORS),'Score':[r[k] for k in FACTORS],'Weight %':[weights[k]/sum(weights.values())*100 for k in FACTORS]})
     st.dataframe(factor.round(1),hide_index=True,use_container_width=True)
     if r.eligible:
@@ -319,29 +315,20 @@ def render_company_report(r,weights):
     except Exception as e: st.info(f'Historical details unavailable: {e}')
 
 st.subheader('Your starting five')
-st.caption(f'{len(show)} eligible matches after filters • {len(rank)} collected companies. Match scores reflect research preferences, not expected returns.')
+st.caption(f'{len(show)} matches after filters • {int(rank.eligible.sum())} eligible reference companies • {len(rank)} collected records.')
+st.caption('Draft rating = percentile of original match among eligible companies before filters. FIT = original weighted financial score. Neither is a return forecast or probability of success.')
 if int(rank.eligible.sum())<50 or rank.loc[rank.eligible,'sector'].nunique()<5:
     st.caption('Small reference universe: collect more diversified companies for stronger comparisons.')
 if show.empty:
     st.info('No matches. Relax filters or check data coverage.')
 else:
     for place,(_,r) in enumerate(show.head(5).iterrows(),1):
-        with st.container(border=True):
-            a,b,c=st.columns([1,3,2])
-            a.caption(f'DRAFT PICK #{place:02}')
-            a.metric('MATCH',f'{r.match_score:.1f}/100')
-            a.caption(match_band(r.match_score))
-            b.subheader(str(r.ticker))
-            b.write(r['name'])
-            b.caption(f"{r['sector']} · {r['industry']}")
-            q,v=c.columns(2)
-            q.metric('Quality',f'{r.quality_score:.0f}')
-            v.metric('Value',f'{r.value_score:.0f}')
-            best=sorted(FACTORS,key=lambda k:r[k]*weights[k],reverse=True)[:2]
-            st.write(f"**Why it matches:** {best[0]} ({r[best[0]]:.0f}/100) and {best[1]} ({r[best[1]]:.0f}/100) make the largest weighted contributions.")
-            st.caption(f"P/E: {fmt('pe',r.get('pe'))} · ROIC: {fmt('roic',r.get('roic'))} · FCF yield: {fmt('fcf_yield',r.get('fcf_yield'))}")
-            with st.expander(f'View full analysis — {r.ticker}',expanded=False):
-                render_company_report(r,weights)
+        best=sorted(FACTORS,key=lambda k:r[k]*weights[k],reverse=True)[:2]
+        reason=f"Why it fits: {best[0]} ({r[best[0]]:.0f}/100) and {best[1]} ({r[best[1]]:.0f}/100) contribute most to your weighted fit."
+        ratios=f"P/E: {fmt('pe',r.get('pe'))} · ROIC: {fmt('roic',r.get('roic'))} · FCF yield: {fmt('fcf_yield',r.get('fcf_yield'))}"
+        st.markdown(stock_card(r,place,match_band(r.match_score),reason,ratios),unsafe_allow_html=True)
+        with st.expander(f'View full analysis — {r.ticker}',expanded=False):
+            render_company_report(r,weights)
 
 if source==SOURCES[0]:
     if 0 < usable < TARGET:
@@ -370,9 +357,9 @@ if source==SOURCES[0]:
 with st.expander('Full market rankings and screening results',expanded=False):
     cols=st.columns(4)
     for c,label,value in zip(cols,['Dataset companies','Rankable','Passing filters','Average match'],[len(rank),int(rank.eligible.sum()),len(show),f'{show.match_score.mean():.1f}' if len(show) else '—']): c.metric(label,value)
-    table=show[['ticker','name','sector','match_score','quality_score','value_score','pe','roe','revenue_growth','fcf_yield','coverage','research_signal']].copy()
+    table=show[['ticker','name','sector','draft_rating','match_score','quality_score','value_score','pe','roe','revenue_growth','fcf_yield','coverage','research_signal']].copy()
     for k in ('roe','revenue_growth','fcf_yield','coverage'): table[k]=table[k]*100
-    st.dataframe(table.round(2),hide_index=True,use_container_width=True,column_config={'match_score':st.column_config.NumberColumn('Match',format='%.1f'),'quality_score':'Quality','value_score':'Value','roe':'ROE %','revenue_growth':'Revenue growth %','fcf_yield':'FCF yield %','coverage':'Data coverage %'})
+    st.dataframe(table.round(2),hide_index=True,use_container_width=True,column_config={'draft_rating':st.column_config.NumberColumn('Draft percentile',format='%.1f'),'match_score':st.column_config.NumberColumn('Fundamental fit',format='%.1f'),'quality_score':'Quality','value_score':'Value','roe':'ROE %','revenue_growth':'Revenue growth %','fcf_yield':'FCF yield %','coverage':'Data coverage %'})
     st.download_button('Export screened results',show.drop(columns=['history_json','piotroski_detail'],errors='ignore').to_csv(index=False),'stockdraft_rankings.csv','text/csv')
 
 with st.expander('Explore any company — detailed accounting report',expanded=False):
@@ -441,7 +428,7 @@ with st.expander('Financial methodology',expanded=False):
 - Financial metrics are calculated from matched annual fiscal statements, not scraped precomputed ratios. Price/risk and market capitalization come from Yahoo Finance in Yahoo mode.
 - Direction-adjusted percentile ranks use industry peers when at least five usable observations exist, then sector, then the screened database reference universe (not currently filtered rows). A tied group uses midranks.
 - Missing metrics receive 25/100; companies below the coverage threshold are not ranked. Banks, insurers and real estate are excluded, as are currency mismatches and fiscal data older than 550 days or live price dates older than 14 days.
-- Match = weighted average of the seven factor scores. Quality = equal average of profitability, financial strength, earnings quality and stability; Value = valuation factor.
+- Match = weighted average of the seven factor scores. Quality = equal average of profitability, financial strength, earnings quality and stability; Value = valuation factor. Draft rating is the midrank percentile of the original match across all eligible companies before filters: 100 × (average ascending rank − 0.5) / eligible count. Ties share a percentile; a single company receives 50. Draft rating is display-only, does not change rankings, filters or research labels, and is not absolute quality or a probability. The reference set can change as data is added.
 - Research labels use explicit heuristic thresholds, not probabilities or recommendations to transact. Potential BUY: match ≥65, quality ≥55, value ≥55. Potential SELL/avoid: value <25 and quality <45. Other rankable firms require further research.
 - Annual ratios use last matched fiscal year (not TTM). ROIC uses estimated after-tax operating profit and average debt + equity − cash; tax defaults to 25% if unavailable/outside 0–50%. Dividend and market risk metrics use trailing price history. Piotroski uses reported ordinary shares as an issuance proxy, which can be distorted by splits or repurchases.
 - No investment advice, no real transactions. Scores are relative to this dataset, not the whole market. Very small batches give weak comparisons. Financial statements may be delayed; validate material figures independently.''')
