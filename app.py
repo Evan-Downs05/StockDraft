@@ -1,4 +1,4 @@
-"""Streamlit entrypoint. V3.3: game-style presentation and transparent draft percentile."""
+"""Streamlit entrypoint. V3B: valuation, similar companies, comparison and quantitative research."""
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -9,11 +9,12 @@ from investor import QUESTIONS, assess, match_band, classify, votes, finalists, 
 from snapshot_tools import read_snapshot as validate_snapshot, merge_snapshots, next_batch, profile_diagnostic
 import hashlib
 from visual import CSS, BRAND, draft_percentiles, profile_card, stock_card
+from advanced_ui import valuation_panel, research_panel, alternative_panel, compare_panel
 from auto_collect import ServerCache, automatic_scan, TARGET, ATTEMPT_LIMIT, rankable_count
 
-st.set_page_config(page_title='StockDraft | V3.3 — 1,000 stocks',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
+st.set_page_config(page_title='StockDraft | V3B — 1,000 stocks',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
 st.markdown(CSS,unsafe_allow_html=True)
-st.markdown(BRAND,unsafe_allow_html=True)
+st.markdown(BRAND.replace("V3.3","V3B"),unsafe_allow_html=True)
 st.caption('Educational equity research · 1,000 candidate companies')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
@@ -305,6 +306,7 @@ def render_company_report(r,weights):
         st.bar_chart(factor.set_index('Factor')['Score'])
         strongest=factor.sort_values('Score',ascending=False).iloc[0]; weakest=factor.sort_values('Score').iloc[0]
         st.write(f"**Research conclusion:** strongest relative factor is {strongest.Factor} ({strongest.Score:.1f}/100); weakest is {weakest.Factor} ({weakest.Score:.1f}/100). Coverage {r.coverage:.0%}. Review raw ratios and risks before drawing a conclusion.")
+    research_panel(r,weights)
     report=pd.DataFrame([{'Metric':label,'Value':fmt(k,r.get(k))} for k,label in METRICS.items()]); st.dataframe(report,hide_index=True,use_container_width=True)
     import json
     try:
@@ -313,6 +315,8 @@ def render_company_report(r,weights):
         st.subheader('DuPont analysis'); st.write(f"Net margin {fmt('net_margin',r.get('net_margin'))} × asset turnover {fmt('asset_turnover',r.get('asset_turnover'))} × equity multiplier {fmt('equity_multiplier',r.get('equity_multiplier'))} = {fmt('roe',r.get('dupont_roe'))} ROE.")
         details=json.loads(r.get('piotroski_detail','{}')); st.subheader('Piotroski tests (reported shares proxy)'); st.dataframe(pd.DataFrame([{'Test':k,'Result':'Unavailable' if v is None else 'Pass' if v else 'Fail'} for k,v in details.items()]),hide_index=True,use_container_width=True)
     except Exception as e: st.info(f'Historical details unavailable: {e}')
+    valuation_panel(r,'v3b_dcf_'+str(r.ticker))
+    alternative_panel(r,rank)
 
 st.subheader('Your starting five')
 st.caption(f'{len(show)} matches after filters • {int(rank.eligible.sum())} eligible reference companies • {len(rank)} collected records.')
@@ -353,6 +357,9 @@ if source==SOURCES[0]:
                 progress=st.progress(0.)
                 st.session_state.auto_scan_summary=automatic_scan(pool,base,errors,collect,cache,expand_progress,expand_checkpoint,target=usable+150)
                 st.rerun()
+
+with st.expander('Head-to-head stock comparison',expanded=False):
+    compare_panel(rank)
 
 with st.expander('Full market rankings and screening results',expanded=False):
     cols=st.columns(4)
