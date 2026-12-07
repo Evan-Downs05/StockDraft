@@ -12,10 +12,12 @@ from visual import CSS, BRAND, draft_percentiles, profile_card, stock_card
 from advanced_ui import valuation_panel, research_panel, alternative_panel, compare_panel
 from auto_collect import ServerCache, automatic_scan, TARGET, ATTEMPT_LIMIT, rankable_count
 from portfolio_ui import render_portfolio, render_watchlist, card_actions
+from game_ui import GAME_CSS, battle
+from fantasy_ui import render_league
 
-st.set_page_config(page_title='StockDraft | V4 — Portfolio & watchlist',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
-st.markdown(CSS,unsafe_allow_html=True)
-st.markdown(BRAND.replace("V3.3","V4"),unsafe_allow_html=True)
+st.set_page_config(page_title='StockDraft | V4.1 — Fantasy League',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
+st.markdown(CSS+GAME_CSS,unsafe_allow_html=True)
+st.markdown(BRAND.replace("V3.3","V4.1"),unsafe_allow_html=True)
 st.caption('Educational equity research · 1,000 candidate companies')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
@@ -95,7 +97,7 @@ if not st.session_state.quiz_done:
 
 if 'sd_pending_page' in st.session_state:
     st.session_state.sd_page=st.session_state.pop('sd_pending_page')
-page=st.radio('StockDraft navigation',['Discover','Compare','Portfolio','Watchlist'],horizontal=True,key='sd_page',label_visibility='collapsed')
+page=st.radio('StockDraft navigation',['Discover','Compare','Portfolio','Watchlist','Fantasy'],horizontal=True,key='sd_page',label_visibility='collapsed',format_func=lambda p:{'Compare':'Stock Battle','Portfolio':'My Squad','Watchlist':'Scouting List','Fantasy':'Fantasy League'}.get(p,p))
 if page=='Discover':
     priorities=sorted(st.session_state.profile_weights.items(),key=lambda item:item[1],reverse=True)[:2]
     st.markdown(profile_card(st.session_state.investor_profile,priorities,st.session_state.investor_profile=='Guest / balanced'),unsafe_allow_html=True)
@@ -275,6 +277,10 @@ if source=='Fictional demo':
 else:
     base=st.session_state.get('live_data',pd.DataFrame()); errors=st.session_state.get('live_errors',pd.DataFrame())
 mode='demo' if source=='Fictional demo' else 'real'
+if base.empty and page=='Fantasy':
+    render_league(pd.DataFrame(),mode); st.stop()
+if base.empty and page=='Compare':
+    battle(pd.DataFrame()); st.stop()
 if base.empty and page in ('Portfolio','Watchlist'):
     (render_portfolio if page=='Portfolio' else render_watchlist)(pd.DataFrame(),mode); st.stop()
 if base.empty:
@@ -288,7 +294,9 @@ if page=='Portfolio':
 if page=='Watchlist':
     render_watchlist(rank,mode); st.stop()
 if page=='Compare':
-    st.subheader('Head-to-head stock comparison'); compare_panel(rank); st.stop()
+    battle(rank); st.stop()
+if page=='Fantasy':
+    render_league(rank,mode); st.stop()
 with st.sidebar:
     with st.expander('Advanced screening filters',expanded=False):
         sectors=sorted(rank.sector.unique()); chosen=st.multiselect('Sectors',sectors,default=sectors)

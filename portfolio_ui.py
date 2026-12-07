@@ -4,7 +4,8 @@ import hashlib
 import pandas as pd
 import streamlit as st
 from portfolio import (new_book,ledger,trade,toggle_watch,sync_quotes,put_quote,valuation,record_mark,allocation_stats,history_risk,export_book,import_book,cents,quote_date)
-from visual import esc, number
+from visual import esc, number, finite, business_intro, risk_note
+from game_ui import show_game, stock_tile, tile
 
 
 def get_book(mode):
@@ -24,8 +25,8 @@ def watch_callback(mode,ticker):
 def card_actions(r,mode,key):
     t=str(r['ticker']); book=get_book(mode)
     a,b=st.columns(2)
-    a.button('★ Remove from watchlist' if t in book['watchlist'] else '☆ Add to watchlist',key=key+'_watch',on_click=watch_callback,args=(mode,t),use_container_width=True)
-    if b.button('Draft into virtual portfolio',key=key+'_draft',use_container_width=True):
+    a.button('★ Remove from scouting list' if t in book['watchlist'] else '☆ Scout this stock',key=key+'_watch',on_click=watch_callback,args=(mode,t),use_container_width=True)
+    if b.button('Sign to my squad',key=key+'_draft',use_container_width=True):
         # Navigation widget state is set in its callback on the next run instead of mutating an instantiated widget.
         st.session_state.sd_pending_ticker=t
         st.session_state.sd_pending_page='Portfolio'
@@ -130,63 +131,68 @@ def risk_panel(book,v,mode):
 
 def render_portfolio(rank,mode):
     book=get_book(mode); sync_quotes(book,rank); v=valuation(book,rank)
-    st.subheader('My virtual portfolio'); st.caption('PAPER TRADING · USD · '+('FICTIONAL DEMO' if mode=='demo' else 'YAHOO FINANCE CLOSING PRICES'))
-    st.markdown(f'<div class="sd-profile" style="--accent:#2dd4bf"><div class="sd-kicker">YOUR VIRTUAL ACCOUNT VALUE</div><div class="sd-dna">{esc(cashfmt(v["equity"]))}</div><div class="sd-sub">Total return: {esc(pct(v["return"]))} · Starting balance: {esc(cashfmt(book["initial_cents"]/100))}</div></div>',unsafe_allow_html=True)
-    a,b,c=st.columns(3); a.metric('Available cash',cashfmt(v['cash'])); b.metric('Unrealized gain/loss',cashfmt(v['unrealized'])); c.metric('Realized gain/loss',cashfmt(v['realized']))
+    st.header('My Squad'); st.caption('VIRTUAL PORTFOLIO · USD · '+('FICTIONAL DEMO' if mode=='demo' else 'YAHOO FINANCE CLOSING PRICES'))
+    stats=allocation_stats(v); color='#fb7185' if v['return'] is not None and v['return']<0 else '#34d399'
+    show_game(f'<div class="g-label">SQUAD VALUE</div><div class="g-big">{esc(cashfmt(v["equity"]))}</div><div class="g-sub">{esc(pct(v["return"]))} all time · Started with {esc(cashfmt(book["initial_cents"]/100))}</div><div class="g-stats">'+''.join(tile(k,x) for k,x in [('Available cash',cashfmt(v['cash'])),('Squad fit',number(stats.get('match_score'))),('Holdings',str(len(v['holdings'])))])+'</div>',color)
     if v['missing']: st.warning('Missing marks: '+', '.join(v['missing'])+'. Full account value unavailable.')
-    if not v['holdings'].empty and v['holdings'].Stale.any(): st.warning('Some prices are older than seven days. Account value uses dated marks, not live prices.')
+    if not v['holdings'].empty and v['holdings'].Stale.any(): st.warning('Some closing prices are older than seven days.')
     if st.session_state.get('sd_trade_message'): st.success(st.session_state.pop('sd_trade_message'))
     if mode=='real':
-        if st.button('Refresh holding and watchlist prices',key='sd_refresh_portfolio'):
-            refresh_quotes(book); st.rerun()
+        if st.button('Refresh squad prices',key='sd_refresh_portfolio'): refresh_quotes(book); st.rerun()
         if st.session_state.get('sd_quote_message'): st.caption(st.session_state['sd_quote_message'])
-    if st.button('Record account value',key='sd_record_'+mode): record_mark(book); st.rerun()
     if book['marks']:
         hist=pd.DataFrame(book['marks']); hist['time']=pd.to_datetime(hist.time,utc=True); hist['Account value ($)']=hist.equity_cents/100
-        st.line_chart(hist.set_index('time')['Account value ($)']); st.caption('Recorded account values at trade/refresh/checkpoint times; not a reconstructed daily history.')
-    st.markdown('### Make a virtual trade'); panel_trade(book,rank,mode)
-    st.markdown('### Your holdings')
-    if v['holdings'].empty: st.info('Your draft is empty. Pick a company in Discover or use the trade form above.')
+        st.line_chart(hist.set_index('time')['Account value ($)']); st.caption('Recorded account values, not reconstructed daily history.')
+    st.subheader('Starting lineup')
+    if v['holdings'].empty: st.info('Your squad is empty. Sign a stock from Discover or use the transfer market below.')
     else:
-        cols=['Ticker','Company','Shares','Avg cost ($)','Price ($)','Quote date','Market value ($)','Unrealized P/L ($)']
-        st.dataframe(v['holdings'][cols].round(2),hide_index=True,use_container_width=True)
-        stats=allocation_stats(v)
+        for start in range(0,len(v['holdings']),3):
+            cols=st.columns(3)
+            for col,(_,r) in zip(cols,v['holdings'].iloc[start:start+3].iterrows()):
+                with col:
+                    gain=r['Unrealized P/L ($)']/r['Cost ($)'] if r['Cost ($)'] else 0
+                    show_game(stock_tile(r.Ticker,r.Company,number(r.get('match_score')),f"{r.Shares} shares · {pct(gain)}",[('Value',cashfmt(r['Market value ($)'])),('P/L',cashfmt(r['Unrealized P/L ($)'])),('Quality',number(r.get('quality_score')))],'#34d399' if gain>=0 else '#fb7185'))
+    st.subheader('Transfer market'); panel_trade(book,rank,mode)
+    if stats:
+        st.subheader('Squad insight')
+        note='A single stock represents more than 25% of your total account. Consider concentration risk.' if stats['largest']>.25 else ('Your holdings cover fewer than three sectors. Consider diversification.' if len(stats['sectors'])<3 else 'Your holdings span multiple sectors. Check the detailed allocation and risk report.')
+        show_game('<div class="g-label">MANAGER TIP</div><div class="g-name">'+esc(note)+'</div><div class="g-stats">'+''.join(tile(k,x) for k,x in [('Quality',number(stats.get('quality_score'))),('Beta',number(stats.get('beta'),2)),('Largest holding',f"{stats['largest']:.1%}")])+'</div>','#fbbf24')
+    with st.expander('Performance and detailed squad statistics',expanded=False):
+        a,b=st.columns(2); a.metric('Unrealized gain/loss',cashfmt(v['unrealized'])); b.metric('Realized gain/loss',cashfmt(v['realized']))
+        if st.button('Record account value',key='sd_record_'+mode): record_mark(book); st.rerun()
+        if not v['holdings'].empty: st.dataframe(v['holdings'].round(2),hide_index=True,use_container_width=True)
         if stats:
-            st.markdown('### Portfolio health')
-            a,b,c=st.columns(3); a.metric('Holdings fit / 100',number(stats['match_score'])); b.metric('Holdings quality / 100',number(stats['quality_score'])); c.metric('Est. annual dividends',cashfmt(stats['annual_income']))
-            a,b,c=st.columns(3); a.metric('Estimated beta',number(stats['beta'],2)); b.metric('Largest holding',f"{stats['largest']:.1%}"); c.metric('Effective holdings',number(1/stats['concentration'],1))
+            a,b=st.columns(2); a.metric('Est. annual dividends',cashfmt(stats['annual_income'])); b.metric('Effective holdings',number(1/stats['concentration'],1))
             sectors=stats['sectors'].copy(); sectors.loc['Cash']=v['cash']/v['equity']; st.bar_chart((sectors*100).rename('Allocation %'))
-            if stats['largest']>.25: st.warning('Concentration: one stock represents more than 25% of your total virtual account.')
-            if len(stats['sectors'])<3: st.caption('Your stock holdings span fewer than three sectors. Concentration may increase risk.')
-            st.caption('Fit and quality are market-value-weighted across stocks, excluding cash. Beta includes cash at zero beta. Dividend estimate uses trailing yield, not promised income; incomplete metric coverage displays unavailable.')
-            with st.expander('Historical risk and benchmark',expanded=False): risk_panel(book,v,mode)
+            st.caption('Fit and quality are market-value-weighted across stocks, excluding cash. Beta includes cash at zero beta. Dividends are estimated from trailing yield, not promised income.')
+            risk_panel(book,v,mode)
     with st.expander('Transaction history',expanded=False):
         if book['trades']:
             trades=pd.DataFrame(book['trades']); trades['price ($)']=trades.price_cents/100; trades['amount ($)']=trades['price ($)']*trades.shares
             table=trades.drop(columns='price_cents').iloc[::-1]; st.dataframe(table,hide_index=True,use_container_width=True); st.download_button('Export transactions CSV',table.to_csv(index=False),'stockdraft_virtual_trades.csv','text/csv',key='sd_export_trades_'+mode)
         else: st.caption('No transactions yet.')
     save_panel(book,mode)
-    st.caption('Educational simulation. No commissions, slippage, taxes, actual dividend credits or automatic split/corporate-action adjustments. Real-world execution and returns differ.')
+    st.caption('Educational simulation. No commissions, slippage, taxes, actual dividend credits or automatic corporate-action adjustments. No real money.')
 
 
 def render_watchlist(rank,mode):
-    book=get_book(mode); sync_quotes(book,rank); st.subheader('My watchlist'); st.caption('Save companies to research later. Separate from your virtual holdings.')
+    book=get_book(mode); sync_quotes(book,rank); st.header('Scouting List'); st.caption('Find your next signing · '+str(len(book['watchlist']))+' prospects on your radar')
     options=sorted(rank.ticker.unique()) if not rank.empty else []
     if options:
-        t=st.selectbox('Find a collected company',options,index=None,key='sd_watch_search_'+mode)
-        if st.button('Add company',disabled=t is None or t in book['watchlist'],key='sd_watch_add_'+mode): toggle_watch(book,t); st.rerun()
-    if not book['watchlist']: st.info('Your watchlist is empty. Use the star under any of your Starting Five.'); save_panel(book,mode); return
+        t=st.selectbox('Scout a collected company',options,index=None,key='sd_watch_search_'+mode)
+        if st.button('Add to scouting list',disabled=t is None or t in book['watchlist'],key='sd_watch_add_'+mode): toggle_watch(book,t); st.rerun()
+    if not book['watchlist']: st.info('No prospects yet. Scout any stock from Discover.'); save_panel(book,mode); return
     q=eligible_quotes(rank,book); lookup=rank.set_index('ticker').to_dict('index') if not rank.empty else {}
     for t in book['watchlist']:
-        r=lookup.get(t,{}); price=q.get(t); label=cashfmt(price['cents']/100) if price else 'No price'
-        with st.container(border=True):
-            st.markdown(f'**{t} — {r.get("name",t)}**')
-            a,b,c=st.columns(3); a.metric('Price (USD)',label); b.metric('Fit / 100',number(r.get('match_score'))); c.metric('Value / 100',number(r.get('value_score')))
-            st.caption('Closing price date: '+(price['date'] if price else 'Unavailable'))
-            a,b=st.columns(2)
-            if a.button('Remove',key='sd_remove_'+mode+t): toggle_watch(book,t); st.rerun()
-            if b.button('Draft into portfolio',key='sd_watch_trade_'+mode+t): st.session_state.sd_pending_ticker=t; st.session_state.sd_pending_page='Portfolio'; st.rerun()
-    if mode=='real' and st.button('Refresh watchlist prices',key='sd_refresh_watch'):
+        r=lookup.get(t,{}); price=q.get(t); label=cashfmt(price['cents']/100) if price else 'No price'; show_game(stock_tile(t,r.get('name',t),number(r.get('match_score')),str(r.get('sector','Research record unavailable')),[('Closing price',label),('Value',number(r.get('value_score'))),('Quality',number(r.get('quality_score')))],'#a78bfa'))
+        st.caption('Price date: '+(price['date'] if price else 'Unavailable'))
+        a,b=st.columns(2)
+        if a.button('Sign to squad',key='sd_watch_trade_'+mode+t,type='primary'): st.session_state.sd_pending_ticker=t; st.session_state.sd_pending_page='Portfolio'; st.rerun()
+        if b.button('Remove prospect',key='sd_remove_'+mode+t): toggle_watch(book,t); st.rerun()
+        with st.expander('Scout report — '+t,expanded=False):
+            if r: st.write(business_intro(r)); st.write('**Growth:** '+growth_note(r)); st.write('**Watch out:** '+risk_note(r))
+            else: st.caption('Collect this company’s financial record to view its scout report.')
+    if mode=='real' and st.button('Refresh prospect prices',key='sd_refresh_watch'):
         refresh_quotes(book); st.rerun()
     if mode=='real' and st.session_state.get('sd_quote_message'): st.caption(st.session_state['sd_quote_message'])
     save_panel(book,mode)
