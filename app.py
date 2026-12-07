@@ -15,9 +15,9 @@ from portfolio_ui import render_portfolio, render_watchlist, card_actions
 from game_ui import GAME_CSS, battle
 from fantasy_ui import render_league
 
-st.set_page_config(page_title='StockDraft | V4.1 — Fantasy League',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
+st.set_page_config(page_title='StockDraft | V4.2 — Fantasy League',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
 st.markdown(CSS+GAME_CSS,unsafe_allow_html=True)
-st.markdown(BRAND.replace("V3.3","V4.1"),unsafe_allow_html=True)
+st.markdown(BRAND.replace("V3.3","V4.2"),unsafe_allow_html=True)
 st.caption('Educational equity research · 1,000 candidate companies')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
@@ -95,9 +95,12 @@ if not st.session_state.quiz_done:
     st.caption('This quiz describes research preferences only. It is not a suitability assessment or investment advice.')
     st.stop()
 
+if 'sd_nav_v42' not in st.session_state:
+    st.session_state.sd_nav_v42=st.session_state.get('sd_page','Discover')
 if 'sd_pending_page' in st.session_state:
-    st.session_state.sd_page=st.session_state.pop('sd_pending_page')
-page=st.radio('StockDraft navigation',['Discover','Compare','Portfolio','Watchlist','Fantasy'],horizontal=True,key='sd_page',label_visibility='collapsed',format_func=lambda p:{'Compare':'Stock Battle','Portfolio':'My Squad','Watchlist':'Scouting List','Fantasy':'Fantasy League'}.get(p,p))
+    st.session_state.sd_nav_v42=st.session_state.pop('sd_pending_page')
+page=st.segmented_control('StockDraft navigation',['Discover','Compare','Portfolio','Watchlist','Fantasy'],key='sd_nav_v42',label_visibility='collapsed',format_func=lambda p:{'Compare':'Stock Battle','Portfolio':'My Squad','Watchlist':'Scouting List','Fantasy':'Fantasy League'}.get(p,p)) or 'Discover'
+
 if page=='Discover':
     priorities=sorted(st.session_state.profile_weights.items(),key=lambda item:item[1],reverse=True)[:2]
     st.markdown(profile_card(st.session_state.investor_profile,priorities,st.session_state.investor_profile=='Guest / balanced'),unsafe_allow_html=True)
@@ -287,6 +290,9 @@ if base.empty:
     if source!= 'Fictional demo' and not errors.empty:
         with st.expander(f'Collection issues ({len(errors)})',expanded=False): st.dataframe(errors,hide_index=True,use_container_width=True)
     st.info('No real financial records are available yet. Retry the automatic search when available, or restore a saved snapshot in Advanced data controls. No fictional data is substituted.'); st.stop()
+if page=='Fantasy':
+    # Public draft pool and rank do not depend on personal weights or filters.
+    render_league(score_universe(base,DEFAULT_WEIGHTS,.70),mode); st.stop()
 if not sum(weights.values()): st.error('Set at least one nonzero weight.'); st.stop()
 rank=draft_percentiles(score_universe(base,weights,min_cov))
 if page=='Portfolio':
@@ -295,8 +301,6 @@ if page=='Watchlist':
     render_watchlist(rank,mode); st.stop()
 if page=='Compare':
     battle(rank); st.stop()
-if page=='Fantasy':
-    render_league(rank,mode); st.stop()
 with st.sidebar:
     with st.expander('Advanced screening filters',expanded=False):
         sectors=sorted(rank.sector.unique()); chosen=st.multiselect('Sectors',sectors,default=sectors)

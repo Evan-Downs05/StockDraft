@@ -50,13 +50,12 @@ def week_dates(league,week):
 
 
 def points(stock_return, market_return, drawdown):
-    """Decimal returns; 10 points per percentage point, 5 per excess pp.
-    Drawdown penalty: 2 points per pp beyond 5%, capped at 20.
-    Adjusted close returns include dividend effects, never double-count them.
+    """One rule: ten fantasy points per percentage point of adjusted return.
+    Market return and drawdown are context, not additional scoring factors.
     """
     if not all(math.isfinite(x) for x in (stock_return,market_return,drawdown)) or drawdown<0: raise ValueError('Invalid return/drawdown.')
-    p=1000*stock_return; excess=500*(stock_return-market_return); penalty=min(20,max(0,200*(drawdown-.05)))
-    return dict(return_points=p,excess_points=excess,risk_penalty=penalty,points=p+excess-penalty)
+    p=round(1000*stock_return,2)
+    return dict(return_points=p,excess_points=0.,risk_penalty=0.,points=p)
 
 
 def week_scores(prices, symbols, start, end):
