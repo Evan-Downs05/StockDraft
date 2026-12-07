@@ -11,10 +11,11 @@ import hashlib
 from visual import CSS, BRAND, draft_percentiles, profile_card, stock_card
 from advanced_ui import valuation_panel, research_panel, alternative_panel, compare_panel
 from auto_collect import ServerCache, automatic_scan, TARGET, ATTEMPT_LIMIT, rankable_count
+from portfolio_ui import render_portfolio, render_watchlist, card_actions
 
-st.set_page_config(page_title='StockDraft | V3C — 1,000 stocks',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
+st.set_page_config(page_title='StockDraft | V4 — Portfolio & watchlist',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
 st.markdown(CSS,unsafe_allow_html=True)
-st.markdown(BRAND.replace("V3.3","V3C"),unsafe_allow_html=True)
+st.markdown(BRAND.replace("V3.3","V4"),unsafe_allow_html=True)
 st.caption('Educational equity research · 1,000 candidate companies')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
@@ -92,9 +93,13 @@ if not st.session_state.quiz_done:
     st.caption('This quiz describes research preferences only. It is not a suitability assessment or investment advice.')
     st.stop()
 
-priorities=sorted(st.session_state.profile_weights.items(),key=lambda item:item[1],reverse=True)[:2]
-st.markdown(profile_card(st.session_state.investor_profile,priorities,st.session_state.investor_profile=='Guest / balanced'),unsafe_allow_html=True)
-st.button('Retake assessment',on_click=restart_quiz)
+if 'sd_pending_page' in st.session_state:
+    st.session_state.sd_page=st.session_state.pop('sd_pending_page')
+page=st.radio('StockDraft navigation',['Discover','Compare','Portfolio','Watchlist'],horizontal=True,key='sd_page',label_visibility='collapsed')
+if page=='Discover':
+    priorities=sorted(st.session_state.profile_weights.items(),key=lambda item:item[1],reverse=True)[:2]
+    st.markdown(profile_card(st.session_state.investor_profile,priorities,st.session_state.investor_profile=='Guest / balanced'),unsafe_allow_html=True)
+    st.button('Retake assessment',on_click=restart_quiz)
 ROOT=Path(__file__).resolve().parent
 
 @st.cache_data(ttl=3600,show_spinner=False)
@@ -227,17 +232,17 @@ if source == SOURCES[0]:
     u = tickers()
     pool = list(dict.fromkeys([t for t in DIVERSE+[t for group in DIVERSE_MORE for t in group] if t in u]+u))
     usable = rankable_count(base)
-    automatic = not st.session_state.get('auto_scan_attempted_v32',False)
+    automatic = page=='Discover' and not st.session_state.get('auto_scan_attempted_v32',False)
     # Explicit action only after first automatic attempt, never on slider/quiz reruns.
     if automatic:
         st.session_state.auto_scan_attempted_v32 = True
     previous = st.session_state.get('auto_scan_summary')
     needs_more = usable < TARGET
-    if usable == 0:
+    if page=='Discover' and usable == 0:
         st.caption('Your stock matches will appear as soon as real financial records are available.')
     # First visit runs automatically; subsequent visits reuse available records.
     continue_scan = False
-    if not automatic and needs_more and usable == 0:
+    if page=='Discover' and not automatic and needs_more and usable == 0:
         if previous:
             st.caption(f"Last automatic scan: {previous['usable']} rankable companies; {previous['reason']}.")
         if cache.cooling():
@@ -262,19 +267,28 @@ if source == SOURCES[0]:
     base=st.session_state.get('live_data',pd.DataFrame())
     errors=st.session_state.get('live_errors',pd.DataFrame(columns=['ticker','issue']))
     usable=rankable_count(base)
-    if usable:
+    if usable and page=='Discover':
         if usable < TARGET: st.caption('Initial scan is incomplete; these are provisional matches from the available records. Expand the search below if you want more coverage.')
         st.caption(f'{usable} rankable companies at default coverage • {len(base)} collected records • {len(u)} candidate tickers. Reused financial data may be cached or imported; dates appear in reports.')
 if source=='Fictional demo':
     base=cached_demo(); st.warning('DEMO MODE — every company, price and financial statement is fictional.')
 else:
     base=st.session_state.get('live_data',pd.DataFrame()); errors=st.session_state.get('live_errors',pd.DataFrame())
+mode='demo' if source=='Fictional demo' else 'real'
+if base.empty and page in ('Portfolio','Watchlist'):
+    (render_portfolio if page=='Portfolio' else render_watchlist)(pd.DataFrame(),mode); st.stop()
 if base.empty:
     if source!= 'Fictional demo' and not errors.empty:
         with st.expander(f'Collection issues ({len(errors)})',expanded=False): st.dataframe(errors,hide_index=True,use_container_width=True)
     st.info('No real financial records are available yet. Retry the automatic search when available, or restore a saved snapshot in Advanced data controls. No fictional data is substituted.'); st.stop()
 if not sum(weights.values()): st.error('Set at least one nonzero weight.'); st.stop()
 rank=draft_percentiles(score_universe(base,weights,min_cov))
+if page=='Portfolio':
+    render_portfolio(rank,mode); st.stop()
+if page=='Watchlist':
+    render_watchlist(rank,mode); st.stop()
+if page=='Compare':
+    st.subheader('Head-to-head stock comparison'); compare_panel(rank); st.stop()
 with st.sidebar:
     with st.expander('Advanced screening filters',expanded=False):
         sectors=sorted(rank.sector.unique()); chosen=st.multiselect('Sectors',sectors,default=sectors)
@@ -337,6 +351,7 @@ else:
         reason=f"Why it fits: {best[0]} ({r[best[0]]:.0f}/100) and {best[1]} ({r[best[1]]:.0f}/100) contribute most to your weighted fit."
         ratios=f"P/E: {fmt('pe',r.get('pe'))} · ROIC: {fmt('roic',r.get('roic'))} · FCF yield: {fmt('fcf_yield',r.get('fcf_yield'))}"
         st.markdown(stock_card(r,place,match_band(r.match_score),reason,ratios,weights=weights),unsafe_allow_html=True)
+        card_actions(r,mode,'sd_pick_'+str(r.ticker))
         with st.expander(f'View full analysis — {r.ticker}',expanded=False):
             render_company_report(r,weights)
 
@@ -381,7 +396,9 @@ with st.expander('Explore any company — detailed accounting report',expanded=F
         if lookup in set(show.head(5).ticker):
             st.info('This company is in your starting five. Open its full analysis above.')
         else:
-            render_company_report(rank[rank.ticker==lookup].iloc[0],weights)
+            selected_row=rank[rank.ticker==lookup].iloc[0]
+            card_actions(selected_row,mode,'sd_lookup_'+str(lookup))
+            render_company_report(selected_row,weights)
 
 with st.expander('View original profile weights and risk notes',expanded=False):
     st.bar_chart(pd.Series(st.session_state.profile_weights,name='Weight %'))
