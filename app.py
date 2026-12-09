@@ -15,10 +15,11 @@ from auto_collect import ServerCache, automatic_scan, TARGET, ATTEMPT_LIMIT, ran
 from portfolio_ui import render_portfolio, render_watchlist, card_actions
 from game_ui import GAME_CSS, battle
 from fantasy_ui import render_league
+from metric_lab import render_breakdown
 
-st.set_page_config(page_title='StockDraft | V4.5 — Assignment Edition',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
+st.set_page_config(page_title='StockDraft | V4.7 — Assignment Edition',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
 st.markdown(CSS+GAME_CSS,unsafe_allow_html=True)
-st.markdown(BRAND.replace("V3.3","V4.5"),unsafe_allow_html=True)
+st.markdown(BRAND.replace("V3.3","V4.7"),unsafe_allow_html=True)
 st.caption('Educational equity research · 1,000 candidate companies')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
@@ -394,6 +395,7 @@ def render_company_report(r,weights):
         strongest=factor.sort_values('Score',ascending=False).iloc[0]; weakest=factor.sort_values('Score').iloc[0]
         st.write(f"**Research conclusion:** strongest relative factor is {strongest.Factor} ({strongest.Score:.1f}/100); weakest is {weakest.Factor} ({weakest.Score:.1f}/100). Coverage {r.coverage:.0%}. Review raw ratios and risks before drawing a conclusion.")
     research_panel(r,weights)
+    render_breakdown(r,rank,weights,'metric_lab_'+str(r.ticker))
     report=pd.DataFrame([{'Metric':label,'Value':fmt(k,r.get(k))} for k,label in METRICS.items()]); st.dataframe(report,hide_index=True,use_container_width=True)
     import json
     try:

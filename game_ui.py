@@ -4,6 +4,7 @@ import pandas as pd
 from visual import esc, number, finite, business_intro, growth_note, risk_note
 from engine import FACTORS
 from advanced import comparison
+from metric_lab import render_battle_breakdown
 
 GAME_CSS='''<style>
 .sd-game{box-sizing:border-box;background:linear-gradient(145deg,#192c45,#101a2c);border:1px solid #344862;border-radius:18px;padding:17px;color:#eaf1ff;margin:4px 0 12px;overflow:hidden}
@@ -47,6 +48,8 @@ def battle(rank):
         av,bv=finite(l.get(k)),finite(rr.get(k)); ap=max(0,min(100,av or 0)); bp=max(0,min(100,bv or 0))
         rows.append(f'<div class="g-row"><strong>{number(av)}</strong><span>{esc(k)}</span><strong>{number(bv)}</strong></div><div class="g-bars"><div class="g-track" style="justify-content:flex-end"><i style="width:{ap}%;background:#34d399"></i></div><div class="g-track"><i style="width:{bp}%;background:#60a5fa"></i></div></div>')
     show_game(f'<div class="g-scoreboard"><div><div class="g-label">CHALLENGER A</div><div class="g-big" style="color:#34d399">{number(l.match_score)}</div><div class="g-team">{esc(x)}</div><div class="g-sub">{esc(l["name"])}</div></div><strong>VS</strong><div><div class="g-label">CHALLENGER B</div><div class="g-big" style="color:#60a5fa">{number(rr.match_score)}</div><div class="g-team">{esc(y)}</div><div class="g-sub">{esc(rr["name"])}</div></div></div><div class="g-line"></div>'+''.join(rows)+f'<div class="g-line"></div><div class="g-label">RESULT · FUNDAMENTAL FIT</div><div class="g-name">{esc(headline)}</div><div class="g-small">Difference: {abs(diff):.1f} points. Not a forecast of which stock will outperform.</div>')
+    if st.toggle('Compare underlying ranking metrics',key='battle_breakdown_v47'):
+        render_battle_breakdown(l,rr,rank)
     with st.expander('Full financial comparison',expanded=False):
         st.caption(f'{x}: fiscal {l.fiscal_date} · {y}: fiscal {rr.fiscal_date}. Factor scores can have different peer groups.')
         st.dataframe(comparison(l,rr).rename(columns={'A':x,'B':y}),hide_index=True,use_container_width=True)
