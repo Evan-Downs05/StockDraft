@@ -74,7 +74,7 @@ def automatic_scan(pool, base, errors, collector, cache, on_progress, on_checkpo
             n=min(group_size,max_candidates-submitted)
             remaining=[s for s in pool if s not in tried]
             # A database may contain rows but none of them are eligible, e.g. stale prices.
-            stale=rank.loc[~rank.supported,'ticker'].tolist() if not rank.empty else []
+            stale=rank.loc[rank.sector_ok & rank.currency_ok & (~rank.price_ok | ~rank.fiscal_ok),'ticker'].tolist() if not rank.empty else []
             stale=[s for s in stale if s not in tried and s in pool]
             selected=stale[:n] if usable==0 and stale else []
             if not selected:

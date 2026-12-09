@@ -36,6 +36,20 @@ def num(x):
         return x if math.isfinite(x) else np.nan
     except (ValueError, TypeError, OverflowError): return np.nan
 
+def validated_weights(active, profile=None):
+    """The persistent model state, never transient widget values, is the scoring input."""
+    for candidate in (active, profile, DEFAULT_WEIGHTS):
+        if not isinstance(candidate, dict) or not set(FACTORS).issubset(candidate):
+            continue
+        raw = {k:num(candidate[k]) for k in FACTORS}
+        if not all(np.isfinite(v) and 0 <= v <= 100 for v in raw.values()):
+            continue
+        w = {k:int(round(v)) for k,v in raw.items()}
+        if sum(w.values()) > 0:
+            return w
+    return DEFAULT_WEIGHTS.copy()
+
+
 def ratio(a,b,positive=True):
     a,b=num(a),num(b)
     return a/b if np.isfinite(a) and np.isfinite(b) and (b>0 if positive else b!=0) else np.nan
@@ -164,17 +178,24 @@ def eligibility_frame(frame,min_coverage=.70):
     for metric in METRIC_KEYS:
         if metric not in d: d[metric]=np.nan
         d[metric]=pd.to_numeric(d[metric],errors='coerce').replace([np.inf,-np.inf],np.nan)
-    # Sector exclusions and stale/incomplete data excluded from reference population.
+    # Keep individual rejection reasons visible; do not relax freshness or coverage.
+    now=pd.Timestamp.now(tz='UTC')
     dates=pd.to_datetime(d.get('fiscal_date',pd.Series(index=d.index,dtype='object')),format='mixed',errors='coerce',utc=True)
-    age=(pd.Timestamp.now(tz='UTC')-dates).dt.days
-    d['supported']=~d.sector.str.lower().isin(['financial services','financials','real estate']) & age.between(0,550)
-    if 'currency_match' in d: d['supported'] &= d['currency_match'].astype(str).str.lower().eq('true')
+    age=(now-dates).dt.days
+    d['sector_ok']=~d.sector.str.lower().isin(['financial services','financials','real estate'])
+    d['fiscal_ok']=age.between(0,550)
+    d['currency_ok']=d['currency_match'].astype(str).str.strip().str.lower().eq('true') if 'currency_match' in d else True
+    d['price_ok']=True
     if 'source' in d and 'price_date' in d:
         price_dates=pd.to_datetime(d['price_date'],format='mixed',errors='coerce',utc=True)
-        price_age=(pd.Timestamp.now(tz='UTC')-price_dates).dt.days
-        d['supported'] &= d['source'].eq('FICTIONAL DEMO') | price_age.between(0,14)
+        price_age=(now-price_dates).dt.days
+        d['price_ok']=d['source'].eq('FICTIONAL DEMO') | price_age.between(0,14)
+    d['supported']=d['sector_ok'] & d['fiscal_ok'] & d['currency_ok'] & d['price_ok']
     d['coverage']=d[METRIC_KEYS].notna().mean(axis=1)
-    d['eligible']=d['supported'] & (d['coverage']>=min_coverage)
+    d['coverage_ok']=d['coverage']>=min_coverage
+    d['eligible']=d['supported'] & d['coverage_ok']
+    checks={'sector_ok':'Unsupported sector','fiscal_ok':'Missing, future or old fiscal date','currency_ok':'Currency missing or mismatched','price_ok':'Missing, future or old price date','coverage_ok':'Insufficient metric coverage'}
+    d['eligibility_reason']=['; '.join(label for key,label in checks.items() if not bool(row[key])) or 'Eligible' for _,row in d[list(checks)].iterrows()]
     return d
 
 def score_universe(frame,weights=None,min_coverage=.70,min_peers=5):

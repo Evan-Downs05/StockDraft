@@ -3,7 +3,7 @@ from pathlib import Path
 import pandas as pd
 import numpy as np
 import streamlit as st
-from engine import FACTORS,DEFAULT_WEIGHTS,METRICS,PERCENT,EXCLUDED,score_universe,demo_data,fmt,num
+from engine import FACTORS,DEFAULT_WEIGHTS,METRICS,PERCENT,EXCLUDED,score_universe,demo_data,fmt,num,validated_weights,eligibility_frame
 from data import collect,tickers,parse_tickers
 from investor import QUESTIONS, assess, match_band, classify, votes, finalists, NAMES, MOTIVES
 from snapshot_tools import read_snapshot as validate_snapshot, merge_snapshots, next_batch, profile_diagnostic
@@ -16,9 +16,9 @@ from portfolio_ui import render_portfolio, render_watchlist, card_actions
 from game_ui import GAME_CSS, battle
 from fantasy_ui import render_league
 
-st.set_page_config(page_title='StockDraft | V4.3 — Assignment Edition',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
+st.set_page_config(page_title='StockDraft | V4.4 — Assignment Edition',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
 st.markdown(CSS+GAME_CSS,unsafe_allow_html=True)
-st.markdown(BRAND.replace("V3.3","V4.3"),unsafe_allow_html=True)
+st.markdown(BRAND.replace("V3.3","V4.4"),unsafe_allow_html=True)
 st.caption('Educational equity research · 1,000 candidate companies')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
@@ -39,6 +39,7 @@ def finish_quiz(tie_choice=None):
     st.session_state.profile_notes=notes
     st.session_state.active_weights=w.copy()
     for k in FACTORS: st.session_state.pop('w_'+k,None)
+    st.session_state.weight_form_epoch=st.session_state.get('weight_form_epoch',0)+1
     st.session_state.quiz_done=True
 
 def skip_quiz():
@@ -48,6 +49,7 @@ def skip_quiz():
     st.session_state.profile_votes={}
     st.session_state.active_weights=DEFAULT_WEIGHTS.copy()
     for k in FACTORS: st.session_state.pop('w_'+k,None)
+    st.session_state.weight_form_epoch=st.session_state.get('weight_form_epoch',0)+1
     st.session_state.quiz_done=True
 
 def restart_quiz():
@@ -135,12 +137,9 @@ DIVERSE_MORE=[
  ['TXN','PANW','PLTR','REGN','DHR','SYK','LMT','PH','UPS','FANG','VLO','WMB','ROST','AZO','LULU','F','YUM','KHC','SJM','KR','WEC','AWK','ECL','NEM','TMUS'],
  ['MU','DDOG','SNOW','GILD','BMY','MDT','NOC','ROK','FDX','EQT','PSX','TRGP','DG','BBY','UBER','RCL','DRI','CHD','SYY','PM','EXC','CEG','PPG','STLD','SPOT'],
 ]
-def remember_weights():
-    st.session_state.active_weights={k:st.session_state['w_'+k] for k in FACTORS}
-
 def restore_weights():
-    st.session_state.active_weights=st.session_state.profile_weights.copy()
-    for k,v in st.session_state.active_weights.items(): st.session_state['w_'+k]=v
+    st.session_state.active_weights=validated_weights(st.session_state.get('profile_weights'))
+    st.session_state.weight_form_epoch=st.session_state.get('weight_form_epoch',0)+1
 
 def collect_checkpointed(symbols, base, errors, on_progress, on_checkpoint, collector=collect, cache=None):
     """Sequential 25-symbol groups; preserve completed groups and stop on Yahoo throttling."""
@@ -235,14 +234,24 @@ with st.sidebar:
                 st.download_button('Download collection issues',errors.to_csv(index=False),'collection_issues.csv','text/csv')
     else: st.caption('Fictional data is isolated from your real database.')
     with st.expander('Advanced scoring priorities',expanded=False):
+        # Canonical state is distinct from transient Streamlit widget state.
+        original=validated_weights(st.session_state.get('profile_weights'))
+        weights=validated_weights(st.session_state.get('active_weights'),original)
+        st.session_state.active_weights=weights.copy()
         st.button('Restore profile weights',on_click=restore_weights)
-        if 'active_weights' not in st.session_state: st.session_state.active_weights=st.session_state.profile_weights.copy()
-        for k,v in st.session_state.active_weights.items():
-            if 'w_'+k not in st.session_state: st.session_state['w_'+k]=v
-        weights={k:st.slider(k,0,100,key='w_'+k,on_change=remember_weights) for k in DEFAULT_WEIGHTS}
-        st.caption('Weights automatically normalize to 100%.')
+        epoch=st.session_state.get('weight_form_epoch',0)
+        with st.form(f'weight_form_v44_{epoch}'):
+            draft={k:st.slider(k,0,100,value=int(weights[k]),key=f'weight_v44_{epoch}_{k}') for k in FACTORS}
+            if st.form_submit_button('Apply scoring priorities'):
+                if not sum(draft.values()):
+                    st.warning('At least one weight must be positive. Your existing profile has been kept.')
+                else:
+                    st.session_state.active_weights=validated_weights(draft,original)
+                    st.session_state.weight_form_epoch=epoch+1
+                    st.rerun()
+        st.caption('Quiz weights are applied automatically. Manual edits take effect when you click Apply.')
         min_cov=st.slider('Minimum metric coverage (%)',50,100,70,5,key='sd_min_cov')/100
-    
+
 
 if source == SOURCES[0]:
     cache = market_cache()
@@ -290,6 +299,19 @@ if source == SOURCES[0]:
     usable=rankable_count(base)
     if page=='Discover' and previous and not automatic:
         st.caption(f"Last scan: {previous['received']} records received • {previous['usable']} rankable • {previous['reason']}.")
+    if page=='Discover' and not base.empty and not usable:
+        audit=eligibility_frame(base)
+        checks={'sector_ok':'Unsupported sector','fiscal_ok':'Missing, future or old fiscal date','currency_ok':'Currency missing or mismatched','price_ok':'Missing, future or old price date','coverage_ok':'Insufficient metric coverage (70% minimum)'}
+        summary=pd.DataFrame([{'Eligibility check':label,'Records failing':int((~audit[k]).sum())} for k,label in checks.items()])
+        st.warning(f'{len(base)} records received, but none meet the financial eligibility rules. Your investor profile is intact. See the rejection reasons below before retrying.')
+        st.dataframe(summary,hide_index=True,use_container_width=True)
+        st.caption(f'Eligibility evaluated at {pd.Timestamp.now(tz="UTC").isoformat()} UTC. Counts can overlap: one record may fail multiple checks. No missing data is replaced with invented financial values.')
+        with st.expander('Show rejected records and dates',expanded=True):
+            cols=['ticker','fiscal_date','price_date','currency','financial_currency','currency_match','coverage','eligibility_reason']
+            detail=audit.reindex(columns=cols)
+            st.dataframe(detail,hide_index=True,use_container_width=True)
+            st.download_button('Download eligibility diagnostics',detail.to_csv(index=False),'stockdraft_eligibility.csv','text/csv',key='eligibility_v44')
+
     if usable and page=='Discover':
         if usable < TARGET: st.caption('Initial scan is incomplete; these are provisional matches from the available records. Expand the search below if you want more coverage.')
         st.caption(f'{usable} rankable companies at default coverage • {len(base)} collected records • {len(u)} candidate tickers. Reused financial data may be cached or imported; dates appear in reports.')
@@ -311,9 +333,8 @@ if base.empty:
 if page=='Fantasy':
     # Public draft pool and rank do not depend on personal weights or filters.
     render_league(ranked(base,DEFAULT_WEIGHTS,.70),mode); st.stop()
-if not sum(weights.values()):
-    st.warning('All scoring weights are zero. Restore your original profile to calculate rankings.')
-    st.button('Restore original profile weights',on_click=restore_weights,key='zero_weights_restore'); st.stop()
+# No all-zero scoring state can reach the ranking engine.
+weights=validated_weights(st.session_state.get('active_weights'),st.session_state.get('profile_weights'))
 rank=draft_percentiles(ranked(base,weights,min_cov))
 if page=='Portfolio':
     render_portfolio(rank,mode); st.stop()
