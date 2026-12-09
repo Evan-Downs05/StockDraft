@@ -121,6 +121,17 @@ def piotroski(rows):
     n=sum(v is not None for v in f.values())
     return sum(f.values()) if n==9 else np.nan,n,f
 
+def currency_code(value):
+    """Normalize explicit currency codes; never assume USD for a US listing.
+    Reject mixed-case subunits (e.g. GBp) rather than treating them as GBP.
+    """
+    if not isinstance(value,str): return None
+    value=value.strip()
+    if value in ('GBp','ZAc','ILa','GBX','ZAC','ILA'): return None
+    if value.lower() in ('nan','n/a','nil','xxx','n/a'): return None
+    if re.fullmatch(r'[A-Z]{3}|[a-z]{3}',value): return value.upper()
+    return None
+
 def calculate(rows,market):
     if not rows: return {}
     a=rows[0]; b=rows[1] if len(rows)>1 else {k:np.nan for k in a}; c=rows[2] if len(rows)>2 else {k:np.nan for k in a}
@@ -132,7 +143,7 @@ def calculate(rows,market):
     if fallback: tax=.25
     invested=lambda x: x['debt']+x['equity']-x['cash']
     ic=avg(invested(a),invested(b)) if min(invested(a),invested(b))>0 else np.nan
-    ev=mc+a['debt']-a['cash']; same=market.get('currency')==market.get('financial_currency') and bool(market.get('currency'))
+    ev=mc+a['debt']-a['cash']; pc=currency_code(market.get('currency')); fc=currency_code(market.get('financial_currency')); same=bool(pc and fc and pc==fc)
     m.update(roa=ratio(a['net_income'],aa),roe=ratio(a['net_income'],ae),roic=ratio(a['operating_income']*(1-tax),ic),
       gross_margin=ratio(a['gross_profit'],a['revenue']),operating_margin=ratio(a['operating_income'],a['revenue']),net_margin=ratio(a['net_income'],a['revenue']),fcf_margin=ratio(a['fcf'],a['revenue']),
       revenue_growth=growth(a['revenue'],b['revenue']),eps_growth=growth(a['eps'],b['eps']),fcf_growth=growth(a['fcf'],b['fcf']),
@@ -185,6 +196,10 @@ def eligibility_frame(frame,min_coverage=.70):
     d['sector_ok']=~d.sector.str.lower().isin(['financial services','financials','real estate'])
     d['fiscal_ok']=age.between(0,550)
     d['currency_ok']=d['currency_match'].astype(str).str.strip().str.lower().eq('true') if 'currency_match' in d else True
+    pc=d.get('currency',pd.Series(None,index=d.index,dtype=object)).map(currency_code)
+    fc=d.get('financial_currency',pd.Series(None,index=d.index,dtype=object)).map(currency_code)
+    d['currency_missing']=~d.currency_ok & (pc.isna() | fc.isna())
+    d['currency_mismatch']=~d.currency_ok & pc.notna() & fc.notna() & pc.ne(fc)
     d['price_ok']=True
     if 'source' in d and 'price_date' in d:
         price_dates=pd.to_datetime(d['price_date'],format='mixed',errors='coerce',utc=True)

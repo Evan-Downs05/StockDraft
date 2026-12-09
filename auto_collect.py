@@ -55,7 +55,7 @@ def automatic_scan(pool, base, errors, collector, cache, on_progress, on_checkpo
     """
     errors = blank_errors() if errors is None or errors.empty else errors.copy()
     submitted = received = 0; reason = 'target reached'; tried=set(); empty_groups=0
-    start=time.monotonic()
+    start=time.monotonic(); currency_failure_groups=0
     # Snapshot access and collection use the same lock, avoiding simultaneous Yahoo scans.
     with cache.lock:
         base = merge_snapshots(base, cache.snapshot())
@@ -74,7 +74,7 @@ def automatic_scan(pool, base, errors, collector, cache, on_progress, on_checkpo
             n=min(group_size,max_candidates-submitted)
             remaining=[s for s in pool if s not in tried]
             # A database may contain rows but none of them are eligible, e.g. stale prices.
-            stale=rank.loc[rank.sector_ok & rank.currency_ok & (~rank.price_ok | ~rank.fiscal_ok),'ticker'].tolist() if not rank.empty else []
+            stale=rank.loc[rank.sector_ok & ((rank.currency_ok & (~rank.price_ok | ~rank.fiscal_ok)) | rank.currency_missing),'ticker'].tolist() if not rank.empty else []
             stale=[s for s in stale if s not in tried and s in pool]
             selected=stale[:n] if usable==0 and stale else []
             if not selected:
@@ -106,6 +106,13 @@ def automatic_scan(pool, base, errors, collector, cache, on_progress, on_checkpo
             if issues.issue.map(throttled).any():
                 cache.cooldown_until=time.monotonic()+COOLDOWN_SECONDS
                 reason='Yahoo rate limit'; break
+            if not new.empty:
+                fresh_audit=eligibility_frame(new)
+                currency_failure_groups=currency_failure_groups+1 if fresh_audit.currency_missing.all() else 0
+            else:
+                currency_failure_groups=0
+            if currency_failure_groups>=2 and rankable_count(base)==0:
+                reason='Yahoo currency metadata unavailable in two consecutive groups'; break
             empty_groups=empty_groups+1 if new.empty else 0
             if empty_groups>=2:
                 reason='Yahoo returned no usable records in two consecutive groups'; break

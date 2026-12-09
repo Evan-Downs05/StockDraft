@@ -16,9 +16,9 @@ from portfolio_ui import render_portfolio, render_watchlist, card_actions
 from game_ui import GAME_CSS, battle
 from fantasy_ui import render_league
 
-st.set_page_config(page_title='StockDraft | V4.4 — Assignment Edition',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
+st.set_page_config(page_title='StockDraft | V4.5 — Assignment Edition',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
 st.markdown(CSS+GAME_CSS,unsafe_allow_html=True)
-st.markdown(BRAND.replace("V3.3","V4.4"),unsafe_allow_html=True)
+st.markdown(BRAND.replace("V3.3","V4.5"),unsafe_allow_html=True)
 st.caption('Educational equity research · 1,000 candidate companies')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
@@ -114,7 +114,9 @@ ROOT=Path(__file__).resolve().parent
 def cached_demo(): return demo_data()
 
 @st.cache_resource
-def market_cache(): return ServerCache()
+def market_cache_v45(): return ServerCache()
+
+def market_cache(): return market_cache_v45()
 
 @st.cache_data(show_spinner=False)
 def read_snapshot(blob): return validate_snapshot(blob)
@@ -261,10 +263,10 @@ if source == SOURCES[0]:
     u = tickers()
     pool = list(dict.fromkeys([t for t in DIVERSE+[t for group in DIVERSE_MORE for t in group] if t in u]+u))
     usable = rankable_count(base)
-    automatic = page=='Discover' and not st.session_state.get('auto_scan_attempted_v43',False)
+    automatic = page=='Discover' and not st.session_state.get('auto_scan_attempted_v45',False)
     # Explicit action only after first automatic attempt, never on slider/quiz reruns.
     if automatic:
-        st.session_state.auto_scan_attempted_v43 = True
+        st.session_state.auto_scan_attempted_v45 = True
     previous = st.session_state.get('auto_scan_summary')
     needs_more = usable < TARGET
     if page=='Discover' and usable == 0:
@@ -303,11 +305,12 @@ if source == SOURCES[0]:
         audit=eligibility_frame(base)
         checks={'sector_ok':'Unsupported sector','fiscal_ok':'Missing, future or old fiscal date','currency_ok':'Currency missing or mismatched','price_ok':'Missing, future or old price date','coverage_ok':'Insufficient metric coverage (70% minimum)'}
         summary=pd.DataFrame([{'Eligibility check':label,'Records failing':int((~audit[k]).sum())} for k,label in checks.items()])
+        if audit.currency_missing.any(): st.info('Some records lack confirmed currency metadata. Retry automatic search to refresh those companies using Yahoo’s price and annual statement currency fields. No currency is assumed.')
         st.warning(f'{len(base)} records received, but none meet the financial eligibility rules. Your investor profile is intact. See the rejection reasons below before retrying.')
         st.dataframe(summary,hide_index=True,use_container_width=True)
         st.caption(f'Eligibility evaluated at {pd.Timestamp.now(tz="UTC").isoformat()} UTC. Counts can overlap: one record may fail multiple checks. No missing data is replaced with invented financial values.')
         with st.expander('Show rejected records and dates',expanded=True):
-            cols=['ticker','fiscal_date','price_date','currency','financial_currency','currency_match','coverage','eligibility_reason']
+            cols=['ticker','fiscal_date','price_date','currency','financial_currency','currency_match','price_currency_source','financial_currency_source','currency_issue','coverage','eligibility_reason']
             detail=audit.reindex(columns=cols)
             st.dataframe(detail,hide_index=True,use_container_width=True)
             st.download_button('Download eligibility diagnostics',detail.to_csv(index=False),'stockdraft_eligibility.csv','text/csv',key='eligibility_v44')
