@@ -17,11 +17,27 @@ def display_score(v): return number(v)
 def stock_tile(ticker,name,score,subtitle='',stats=(),color='#5eead4',label='FIT'):
     return f'<div class="g-top"><div class="g-badge"><div class="g-big">{esc(score)}</div><div class="g-label">{esc(label)}</div></div><div><div class="g-name">{esc(ticker)}</div><div class="g-sub">{esc(name)}</div><div class="g-small">{esc(subtitle)}</div></div></div>'+ ('<div class="g-stats">'+''.join(tile(k,v) for k,v in stats)+'</div>' if stats else '')
 
+def battle_labels(rank):
+    """Ticker-first searchable labels; duplicate company names remain distinct."""
+    labels = {}
+    for ticker, name in zip(rank['ticker'], rank['name']):
+        name = str(name).strip() if pd.notna(name) else ''
+        if not name or name.casefold() in ('nan', 'none', 'n/a', '<na>', str(ticker).casefold()):
+            labels[ticker] = str(ticker)
+        else:
+            labels[ticker] = f'{ticker} — {name}'
+    return labels
+
+
 def battle(rank):
-    st.header('Stock Battle'); st.caption('Two companies. Seven financial attributes. One personalized comparison.')
+    st.header('Stock Battle'); st.caption('Search by ticker or company name. Compare two companies across seven financial attributes.')
     options=rank.loc[rank.eligible,'ticker'].tolist() if not rank.empty else []
     if len(options)<2: st.info('Collect at least two eligible companies in Discover.'); return
-    a,b=st.columns(2); x=a.selectbox('Challenger A',options,key='game_battle_a'); y=b.selectbox('Challenger B',options,index=1,key='game_battle_b')
+    # Search the human-readable labels while retaining ticker IDs for calculations.
+    labels = battle_labels(rank)
+    a,b=st.columns(2)
+    x=a.selectbox('Challenger A',options,format_func=labels.__getitem__,key='game_battle_a',help='Search by ticker or company name.')
+    y=b.selectbox('Challenger B',options,index=1,format_func=labels.__getitem__,key='game_battle_b',help='Search by ticker or company name.')
     if x==y: st.info('Select two different companies.'); return
     r=rank.set_index('ticker'); l=r.loc[x]; rr=r.loc[y]
     diff=float(l.match_score-rr.match_score)
