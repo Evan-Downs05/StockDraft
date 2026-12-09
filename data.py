@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import time
 from pathlib import Path
+from threading import RLock
 from datetime import datetime,timezone
 import pandas as pd
 import numpy as np
@@ -17,14 +18,32 @@ def parse_tickers(text):
     import re
     return list(dict.fromkeys(t for t in re.split(r'[\s,;]+',text.upper().strip()) if re.fullmatch(r'[A-Z0-9][A-Z0-9.\-]{0,14}',t) and t not in EXCLUDED))
 
+_benchmark_lock=RLock()
+_benchmark=None
+_benchmark_at=0.
+
+def benchmark_returns(yf):
+    """Reuse valid SPY history across groups; failed lookups are not cached."""
+    global _benchmark,_benchmark_at
+    with _benchmark_lock:
+        if _benchmark is not None and time.monotonic()-_benchmark_at<3600:
+            return _benchmark.copy()
+        h=yf.Ticker('SPY').history(period='1y',auto_adjust=False,actions=True,timeout=15)
+        returns=h['Adj Close'].pct_change(fill_method=None).dropna()
+        if len(returns)<180: raise ValueError('Insufficient SPY history')
+        _benchmark=returns.copy(); _benchmark_at=time.monotonic()
+        return returns
+
 def collect(symbols,progress=None,delay=.35):
     import yfinance as yf
+    from auto_collect import throttled
     rows=[]; errors=[]
     try:
-        h=yf.Ticker('SPY').history(period='1y',auto_adjust=False,actions=True,timeout=15)
-        benchmark=h['Adj Close'].pct_change(fill_method=None).dropna()
+        benchmark=benchmark_returns(yf)
     except Exception as e:
-        benchmark=None; errors.append({'ticker':'SPY','issue':f'Benchmark unavailable: {e}'})
+        benchmark=None; errors.append({'ticker':'SPY','issue':f'Benchmark unavailable: {type(e).__name__}: {e}'})
+        if throttled(e) or throttled(type(e).__name__):
+            return pd.DataFrame(),pd.DataFrame(errors,columns=['ticker','issue'])
     symbols=list(dict.fromkeys(s.upper() for s in symbols if s.upper() not in EXCLUDED))
     for i,s in enumerate(symbols):
         if progress: progress(i,len(symbols),s)
@@ -39,12 +58,12 @@ def collect(symbols,progress=None,delay=.35):
             annual=annual_rows(t.get_income_stmt(freq='yearly'),t.get_balance_sheet(freq='yearly'),t.get_cash_flow(freq='yearly'))
             if not annual: raise ValueError('No matched annual statement dates')
             if not np.isfinite(num(annual[0]['revenue'])): raise ValueError('Latest annual revenue missing')
-            if not np.isfinite(num(market.get('price'))): raise ValueError('No usable closing price')
+            if not np.isfinite(num(market.get('price'))) or num(market.get('price'))<=0: raise ValueError('No positive usable closing price')
             record=calculate(annual,market)
             rows.append(dict(ticker=s,name=info.get('longName') or info.get('shortName') or s,sector=sector,industry=info.get('industry') or 'Unknown',source='Yahoo Finance',business_summary=str(info.get('longBusinessSummary') or '')[:4000],currency=currency,financial_currency=fc,price_date=market.get('price_date',''),collected_at=datetime.now(timezone.utc).isoformat(),**forecast_fields(info,datetime.now(timezone.utc).isoformat()),**record))
         except Exception as e:
             msg=f'{type(e).__name__}: {e}'[:500]; errors.append({'ticker':s,'issue':msg})
-            if 'ratelimit' in msg.lower() or 'too many requests' in msg.lower() or '429' in msg:
+            if throttled(msg):
                 errors.extend({'ticker':x,'issue':'Not attempted: Yahoo rate limit; retry later'} for x in symbols[i+1:]); break
         if delay: time.sleep(delay)
     if progress: progress(len(symbols),len(symbols),'Finished')

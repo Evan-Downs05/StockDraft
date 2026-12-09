@@ -153,6 +153,30 @@ def price_metrics(history,benchmark=None):
     if 'Dividends' in history and len(history)>=180 and out['price']>0: out['dividend_yield']=history['Dividends'].sum()/out['price']
     return out
 
+def eligibility_frame(frame,min_coverage=.70):
+    """Normalize data and evaluate the exact scoring eligibility rules, without peer ranking."""
+    if frame is None or frame.empty:
+        return pd.DataFrame(columns=['ticker','sector','eligible','supported','coverage'])
+    d=frame.copy().reset_index(drop=True)
+    for k in ('industry','sector'):
+        if k not in d: d[k]='Unknown'
+        d[k]=d[k].fillna('Unknown').astype(str)
+    for metric in METRIC_KEYS:
+        if metric not in d: d[metric]=np.nan
+        d[metric]=pd.to_numeric(d[metric],errors='coerce').replace([np.inf,-np.inf],np.nan)
+    # Sector exclusions and stale/incomplete data excluded from reference population.
+    dates=pd.to_datetime(d.get('fiscal_date',pd.Series(index=d.index,dtype='object')),format='mixed',errors='coerce',utc=True)
+    age=(pd.Timestamp.now(tz='UTC')-dates).dt.days
+    d['supported']=~d.sector.str.lower().isin(['financial services','financials','real estate']) & age.between(0,550)
+    if 'currency_match' in d: d['supported'] &= d['currency_match'].astype(str).str.lower().eq('true')
+    if 'source' in d and 'price_date' in d:
+        price_dates=pd.to_datetime(d['price_date'],format='mixed',errors='coerce',utc=True)
+        price_age=(pd.Timestamp.now(tz='UTC')-price_dates).dt.days
+        d['supported'] &= d['source'].eq('FICTIONAL DEMO') | price_age.between(0,14)
+    d['coverage']=d[METRIC_KEYS].notna().mean(axis=1)
+    d['eligible']=d['supported'] & (d['coverage']>=min_coverage)
+    return d
+
 def score_universe(frame,weights=None,min_coverage=.70,min_peers=5):
     """Stable relative ranks across full data universe, not current screen.
     Industry -> sector -> whole eligible universe fallback; missing metric = 25.
@@ -163,24 +187,8 @@ def score_universe(frame,weights=None,min_coverage=.70,min_peers=5):
     w={k:max(0,num(w.get(k,0))) if np.isfinite(num(w.get(k,0))) else 0 for k in FACTORS}
     if sum(w.values())<=0: raise ValueError('At least one weight must be positive.')
     w={k:v/sum(w.values()) for k,v in w.items()}
-    d=frame.copy().reset_index(drop=True)
-    for k in ('industry','sector'):
-        if k not in d: d[k]='Unknown'
-        d[k]=d[k].fillna('Unknown').astype(str)
-    for metric in METRIC_KEYS:
-        if metric not in d: d[metric]=np.nan
-        d[metric]=pd.to_numeric(d[metric],errors='coerce').replace([np.inf,-np.inf],np.nan)
-    # Sector exclusions and stale/incomplete data excluded from reference population.
-    dates=pd.to_datetime(d.get('fiscal_date',pd.Series(index=d.index,dtype='object')),errors='coerce',utc=True)
-    age=(pd.Timestamp.now(tz='UTC')-dates).dt.days
-    d['supported']=~d.sector.str.lower().isin(['financial services','financials','real estate']) & age.between(0,550)
-    if 'currency_match' in d: d['supported'] &= d['currency_match'].astype(str).str.lower().eq('true')
-    if 'source' in d and 'price_date' in d:
-        price_dates=pd.to_datetime(d['price_date'],format='%Y-%m-%d',errors='coerce',utc=True)
-        price_age=(pd.Timestamp.now(tz='UTC')-price_dates).dt.days
-        d['supported'] &= d['source'].eq('FICTIONAL DEMO') | price_age.between(0,14)
-    d['coverage']=d[METRIC_KEYS].notna().mean(axis=1)
-    ref=d['supported'] & (d['coverage']>=min_coverage)
+    d=eligibility_frame(frame,min_coverage)
+    ref=d['eligible']
     for factor,metrics in FACTORS.items():
         cols=[]
         for m,sign in metrics.items():

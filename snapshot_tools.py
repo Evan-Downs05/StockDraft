@@ -25,7 +25,7 @@ def merge_snapshots(*frames):
     if not d.source.eq('Yahoo Finance').all(): raise ValueError('Non-Yahoo rows cannot enter the real dataset.')
     d['ticker']=d.ticker.astype(str).str.strip().str.upper()
     d=d[~d.ticker.isin(EXCLUDED)].copy()
-    d['_timestamp']=pd.to_datetime(d.collected_at,errors='coerce',utc=True)
+    d['_timestamp']=pd.to_datetime(d.collected_at,format='mixed',errors='coerce',utc=True)
     return d.sort_values('_timestamp',kind='stable',na_position='first').drop_duplicates('ticker',keep='last').drop(columns='_timestamp').reset_index(drop=True)
 
 def next_batch(pool,base,errors,count=15,mode='New companies'):
@@ -36,7 +36,7 @@ def next_batch(pool,base,errors,count=15,mode='New companies'):
     if mode=='Retry unsuccessful': return [t for t in pool if t in attempted and t not in have][:count]
     if mode=='Refresh oldest':
         if base.empty: return []
-        ordered=base.assign(_d=pd.to_datetime(base.collected_at,errors='coerce',utc=True)).sort_values('_d',na_position='first').ticker
+        ordered=base.assign(_d=pd.to_datetime(base.collected_at,format='mixed',errors='coerce',utc=True)).sort_values('_d',na_position='first').ticker
         return list(ordered.head(count))
     return [t for t in pool if t not in have and t not in attempted][:count]
 
