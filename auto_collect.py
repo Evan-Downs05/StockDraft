@@ -48,7 +48,7 @@ def throttled(text):
 
 def automatic_scan(pool, base, errors, collector, cache, on_progress, on_checkpoint,
                    target=TARGET, max_candidates=ATTEMPT_LIMIT, group_size=GROUP_SIZE,
-                   min_sectors=5, time_budget=None):
+                   min_sectors=5, time_budget=None, currency_recovery_candidates=()):
     """Keep successful groups, retry previously failed/stale rows once per run.
     Prefer new candidates when there are usable results; refresh stale records first
     when they are all unusable. Avoid endless zero-result scans. Time budget is soft.
@@ -111,7 +111,7 @@ def automatic_scan(pool, base, errors, collector, cache, on_progress, on_checkpo
                 currency_failure_groups=currency_failure_groups+1 if fresh_audit.currency_missing.all() else 0
             else:
                 currency_failure_groups=0
-            if currency_failure_groups>=2 and rankable_count(base)==0:
+            if currency_failure_groups>=2 and rankable_count(base)==0 and not any(t in pool and t not in tried for t in currency_recovery_candidates):
                 reason='Yahoo currency metadata unavailable in two consecutive groups'; break
             empty_groups=empty_groups+1 if new.empty else 0
             if empty_groups>=2:

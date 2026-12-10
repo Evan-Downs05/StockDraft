@@ -4,7 +4,7 @@ import pandas as pd
 import numpy as np
 import streamlit as st
 from engine import FACTORS,DEFAULT_WEIGHTS,METRICS,PERCENT,EXCLUDED,score_universe,demo_data,fmt,num,validated_weights,eligibility_frame,limited_research_count,limited_research_weights
-from data import collect,tickers,parse_tickers
+from data import collect,tickers,parse_tickers,REFERENCE_STARTER,recover_reference_currency_rows
 from investor import QUESTIONS, assess, match_band, classify, votes, finalists, NAMES, MOTIVES
 from snapshot_tools import read_snapshot as validate_snapshot, merge_snapshots, next_batch, profile_diagnostic
 import hashlib
@@ -17,9 +17,9 @@ from game_ui import GAME_CSS, battle
 from fantasy_ui import render_league
 from metric_lab import render_breakdown
 
-st.set_page_config(page_title='StockDraft | V4.8 — Assignment Edition',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
+st.set_page_config(page_title='StockDraft | V4.9 — Assignment Edition',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
 st.markdown(CSS+GAME_CSS,unsafe_allow_html=True)
-st.markdown(BRAND.replace("V3.3","V4.8"),unsafe_allow_html=True)
+st.markdown(BRAND.replace("V3.3","V4.9"),unsafe_allow_html=True)
 st.caption('Educational equity research · 1,000 candidate companies')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
@@ -115,9 +115,9 @@ ROOT=Path(__file__).resolve().parent
 def cached_demo(): return demo_data()
 
 @st.cache_resource
-def market_cache_v48(): return ServerCache()
+def market_cache_v49(): return ServerCache()
 
-def market_cache(): return market_cache_v48()
+def market_cache(): return market_cache_v49()
 
 @st.cache_data(show_spinner=False)
 def read_snapshot(blob): return validate_snapshot(blob)
@@ -175,13 +175,13 @@ if 'v3a_initialized' not in st.session_state:
     st.session_state.pop('source_widget',None)
     st.session_state.pop('saved_source',None)
 # Warm server data before constructing sidebar widgets and batch selections.
-st.session_state.live_data=merge_snapshots(st.session_state.get('live_data'),market_cache().snapshot())
+st.session_state.live_data=recover_reference_currency_rows(merge_snapshots(st.session_state.get('live_data'),market_cache().snapshot()))
 if (ROOT/'financial_snapshot.csv').exists():
     try:
         blob=(ROOT/'financial_snapshot.csv').read_bytes()
         stamp=hashlib.sha256(blob).hexdigest()
         if st.session_state.get('repo_snapshot_hash')!=stamp:
-            st.session_state.live_data=merge_snapshots(st.session_state.get('live_data'),read_snapshot(blob))
+            st.session_state.live_data=recover_reference_currency_rows(merge_snapshots(st.session_state.get('live_data'),read_snapshot(blob)))
             st.session_state.repo_snapshot_hash=stamp
     except Exception as e: st.error(f'Repository snapshot rejected: {e}')
 with st.sidebar:
@@ -197,13 +197,13 @@ with st.sidebar:
                 blob=upload.getvalue(); stamp=hashlib.sha256(blob).hexdigest()
                 if st.session_state.get('uploaded_snapshot_hash')!=stamp:
                     try:
-                        st.session_state.live_data=merge_snapshots(st.session_state.get('live_data'),read_snapshot(blob))
+                        st.session_state.live_data=recover_reference_currency_rows(merge_snapshots(st.session_state.get('live_data'),read_snapshot(blob)))
                         st.session_state.uploaded_snapshot_hash=stamp
                         st.success('Snapshot merged successfully.')
                     except Exception as e: st.error(f'Snapshot rejected: {e}')
             base=st.session_state.get('live_data',pd.DataFrame())
             errors=st.session_state.get('live_errors',pd.DataFrame(columns=['ticker','issue']))
-            u=tickers(); pool=list(dict.fromkeys([t for t in DIVERSE+[t for group in DIVERSE_MORE for t in group] if t in u]+u))
+            u=tickers(); pool=list(dict.fromkeys([t for t in REFERENCE_STARTER+DIVERSE+[t for group in DIVERSE_MORE for t in group] if t in u]+u))
             st.metric('Collected companies',len(base))
             st.caption(f'{len(set(base.get("ticker",[])) & set(u))}/{len(u)} universe candidates collected; custom tickers may be additional.')
             if not base.empty:
@@ -258,17 +258,17 @@ with st.sidebar:
 
 if source == SOURCES[0]:
     cache = market_cache()
-    base = merge_snapshots(st.session_state.get('live_data'), cache.snapshot())
+    base = recover_reference_currency_rows(merge_snapshots(st.session_state.get('live_data'), cache.snapshot()))
     st.session_state.live_data = base
     errors = st.session_state.get('live_errors', pd.DataFrame(columns=['ticker','issue']))
     u = tickers()
-    pool = list(dict.fromkeys([t for t in DIVERSE+[t for group in DIVERSE_MORE for t in group] if t in u]+u))
+    pool = list(dict.fromkeys([t for t in REFERENCE_STARTER+DIVERSE+[t for group in DIVERSE_MORE for t in group] if t in u]+u))
     usable = rankable_count(base)
     limited_available=limited_research_count(base) if not usable else 0
-    automatic = page=='Discover' and not st.session_state.get('auto_scan_attempted_v48',False)
+    automatic = page=='Discover' and not st.session_state.get('auto_scan_attempted_v49',False)
     # Explicit action only after first automatic attempt, never on slider/quiz reruns.
     if automatic:
-        st.session_state.auto_scan_attempted_v48 = True
+        st.session_state.auto_scan_attempted_v49 = True
     previous = st.session_state.get('auto_scan_summary')
     needs_more = usable < TARGET
     if page=='Discover' and usable == 0 and not limited_available:
@@ -294,7 +294,7 @@ if source == SOURCES[0]:
             def auto_checkpoint(rows,issues):
                 st.session_state.live_data=rows
                 st.session_state.live_errors=issues
-            result=automatic_scan(pool,base,errors,collect,cache,auto_progress,auto_checkpoint,time_budget=TIME_BUDGET)
+            result=automatic_scan(pool,base,errors,collect,cache,auto_progress,auto_checkpoint,time_budget=TIME_BUDGET,currency_recovery_candidates=REFERENCE_STARTER)
             st.session_state.auto_scan_summary=result
             # Rerun so the sidebar counts, filters and results all reflect the same database.
             st.rerun()
@@ -319,6 +319,11 @@ if source == SOURCES[0]:
             st.download_button('Download eligibility diagnostics',detail.to_csv(index=False),'stockdraft_eligibility.csv','text/csv',key='eligibility_v44')
 
     if usable and page=='Discover':
+        refmask=base.get('price_currency_source',pd.Series('',index=base.index)).fillna('').astype(str).str.contains('public-page reference',regex=False) | base.get('financial_currency_source',pd.Series('',index=base.index)).fillna('').astype(str).str.contains('public-page reference',regex=False)
+        if refmask.any():
+            with st.expander('Currency sources — Yahoo Finance',expanded=False):
+                st.caption('Missing API currency fields for selected companies are recovered from dated Yahoo public financial pages. Prices and financial amounts are still retrieved from Yahoo; no blanket USD assumption is used.')
+                st.dataframe(base.loc[refmask].reindex(columns=['ticker','currency','financial_currency','price_currency_source','financial_currency_source']),hide_index=True,use_container_width=True)
         if usable < TARGET: st.caption('Initial scan is incomplete; these are provisional matches from the available records. Expand the search below if you want more coverage.')
         st.caption(f'{usable} fully rankable companies at default coverage • {len(base)} collected records • {len(u)} candidate tickers. Reused financial data may be cached or imported; dates appear in reports.')
 if source=='Fictional demo':
@@ -463,7 +468,7 @@ if source==SOURCES[0]:
                 def resume_progress(i,n,k,t,s): progress.progress(min(1.,i/max(n,1)),text=f'{i}/{n} candidate checks • {s} • {k} rankable')
                 def resume_checkpoint(rows,issues):
                     st.session_state.live_data=rows; st.session_state.live_errors=issues
-                st.session_state.auto_scan_summary=automatic_scan(pool,base,errors,collect,cache,resume_progress,resume_checkpoint,time_budget=TIME_BUDGET)
+                st.session_state.auto_scan_summary=automatic_scan(pool,base,errors,collect,cache,resume_progress,resume_checkpoint,time_budget=TIME_BUDGET,currency_recovery_candidates=REFERENCE_STARTER)
                 st.rerun()
     if usable >= TARGET:
         with st.expander('Expand research universe (optional)',expanded=False):
@@ -473,7 +478,7 @@ if source==SOURCES[0]:
                 def expand_checkpoint(rows,issues):
                     st.session_state.live_data=rows; st.session_state.live_errors=issues
                 progress=st.progress(0.)
-                st.session_state.auto_scan_summary=automatic_scan(pool,base,errors,collect,cache,expand_progress,expand_checkpoint,target=min(1000,usable+100),max_candidates=150,time_budget=180)
+                st.session_state.auto_scan_summary=automatic_scan(pool,base,errors,collect,cache,expand_progress,expand_checkpoint,target=min(1000,usable+100),max_candidates=150,time_budget=180,currency_recovery_candidates=REFERENCE_STARTER)
                 st.rerun()
 
 with st.expander('Head-to-head stock comparison',expanded=False):

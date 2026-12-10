@@ -62,21 +62,114 @@ def lookup_statement_currency(ticker, symbol, fiscal_date):
     response.raise_for_status()
     return statement_currency_from_payload(response.json(),fiscal_date,reject_conflict=True)
 
+# Dated, source-backed metadata only. These are not hardcoded financial amounts.
+# Each entry is from a Yahoo Finance income-statement page explicitly labelled
+# Currency in USD; the second URL, when present, also confirms USD trading units.
+# Live API currency evidence always takes precedence; never use for other tickers.
+REFERENCE_CHECKED = '2026-12-10'
+REFERENCE_VALID_DAYS = 60
+PUBLIC_CURRENCY_REFERENCE = {
+    'AAPL': ('https://finance.yahoo.com/quote/AAPL/financials/?p=AAPL', 'https://finance.yahoo.com/quote/AAPL/history/'),
+    'MSFT': ('https://finance.yahoo.com/quote/MSFT/financials/', 'https://finance.yahoo.com/quote/MSFT/history/'),
+    'NVDA': ('https://finance.yahoo.com/quote/NVDA/financials/?p=NVDA', 'https://finance.yahoo.com/quote/NVDA/history/'),
+    'CRM': ('https://finance.yahoo.com/quote/CRM/financials/', 'https://finance.yahoo.com/quote/CRM/financials/'),
+    'JNJ': ('https://finance.yahoo.com/quote/JNJ/financials/', 'https://ca.finance.yahoo.com/quote/JNJ/history/'),
+    'LLY': ('https://finance.yahoo.com/quote/LLY/financials/', 'https://finance.yahoo.com/quote/LLY/history/'),
+    'ABT': ('https://finance.yahoo.com/quote/ABT/financials/', 'https://uk.finance.yahoo.com/quote/ABT/financials/'),
+    'CAT': ('https://finance.yahoo.com/quote/CAT/financials/', 'https://ca.finance.yahoo.com/quote/CAT/history/'),
+    'XOM': ('https://finance.yahoo.com/quote/XOM/financials/', 'https://finance.yahoo.com/quote/XOM/history/?p=XOM'),
+    'CVX': ('https://finance.yahoo.com/quote/CVX/financials/', 'https://ca.finance.yahoo.com/quote/CVX/history/'),
+    'EOG': ('https://finance.yahoo.com/quote/EOG/financials/', 'https://ca.finance.yahoo.com/quote/EOG/history/'),
+    'WMT': ('https://finance.yahoo.com/quote/WMT/financials/', 'https://finance.yahoo.com/quote/WMT/financials/'),
+    'HD': ('https://finance.yahoo.com/quote/HD/financials/', 'https://ca.finance.yahoo.com/quote/HD/financials/'),
+    'MCD': ('https://finance.yahoo.com/quote/MCD/financials/', 'https://finance.yahoo.com/quote/MCD/history/?p=MCD'),
+    'TSLA': ('https://finance.yahoo.com/quote/TSLA/financials/', 'https://ca.finance.yahoo.com/quote/TSLA/financials/'),
+    'PG': ('https://ca.finance.yahoo.com/quote/PG/financials/', 'https://ca.finance.yahoo.com/quote/PG/financials/'),
+    'KO': ('https://finance.yahoo.com/quote/KO/financials/', 'https://finance.yahoo.com/quote/KO/financials/'),
+    'NEE': ('https://finance.yahoo.com/quote/NEE/financials/', 'https://finance.yahoo.com/quote/NEE/financials/'),
+    'DUK': ('https://finance.yahoo.com/quote/DUK/financials/', 'https://finance.yahoo.com/quote/DUK/financials/'),
+    'VZ': ('https://finance.yahoo.com/quote/VZ/financials/', 'https://finance.yahoo.com/quote/VZ/financials/'),
+    'AMZN': ('https://finance.yahoo.com/quote/AMZN/financials/?p=AMZN', 'https://finance.yahoo.com/quote/AMZN/financials/?p=AMZN'),
+    'GOOGL': ('https://finance.yahoo.com/quote/GOOGL/financials/', None),
+    'META': ('https://finance.yahoo.com/quote/META/financials/', None),
+    'WM': ('https://finance.yahoo.com/quote/WM/financials/', None),
+    'PEP': ('https://finance.yahoo.com/quote/PEP/financials/', None),
+}
+# Mix sectors in the first group, not five technology stocks.
+REFERENCE_STARTER = ['AAPL','JNJ','CAT','XOM','WMT','NEE','VZ','MSFT','ABT','PG','CVX','HD','DUK','NVDA','MCD','LLY','KO','CRM','EOG','AMZN','TSLA','GOOGL','META','WM','PEP']
+
+def public_currency_reference(symbol, now=None):
+    now=pd.Timestamp.now(tz='UTC') if now is None else pd.Timestamp(now)
+    checked=pd.Timestamp(REFERENCE_CHECKED).date()
+    if not 0 <= (now.date()-checked).days <= REFERENCE_VALID_DAYS: return (None,None)
+    return PUBLIC_CURRENCY_REFERENCE.get(str(symbol).upper(),(None,None))
+
+def reference_source(url):
+    return f'Yahoo public-page reference ({REFERENCE_CHECKED}): {url}'
+
+def quote_currency_value(value):
+    if isinstance(value,dict): value=value.get('raw') or value.get('fmt')
+    return value
+
+def recover_reference_currency_rows(frame):
+    """Recover already collected real records with dated Yahoo reference metadata.
+    Recompute currency-dependent ratios from the stored statements, not fabricated data.
+    Never upgrade a confirmed conflict or a record lacking underlying values.
+    """
+    import json
+    import re
+    if frame is None or frame.empty: return frame
+    d=frame.copy()
+    for idx,row in d.iterrows():
+        if row.get('source')!='Yahoo Finance': continue
+        pc=currency_code(row.get('currency')); fc=currency_code(row.get('financial_currency'))
+        if pc and fc: continue
+        if re.search(r'conflict|confirmed mismatch|unsupported currency unit',str(row.get('currency_issue','')),re.I): continue
+        if any(str(row.get(k,'')).strip() in ('GBp','ZAc','ILa','GBX','ZAC','ILA') for k in ('currency','financial_currency')): continue
+        f_url,p_url=public_currency_reference(row.get('ticker'))
+        if not f_url or (pc and pc!='USD') or (fc and fc!='USD') or (not pc and not p_url): continue
+        try:
+            annual=json.loads(row['history_json'])
+            if not annual or str(annual[0]['date'])!=str(row['fiscal_date']) or not (num(row.get('price'))>0 and num(row.get('market_cap'))>0): continue
+            market={k:num(row.get(k)) for k in ('price','market_cap','volatility','max_drawdown','beta','return_1y','dividend_yield')}
+            market.update(currency='USD',financial_currency='USD')
+            updated=calculate(annual,market)
+            if not updated.get('currency_match'): continue
+        except (ValueError,TypeError,KeyError,IndexError,ArithmeticError): continue
+        for key,val in updated.items():
+            if key in d.columns: d.at[idx,key]=val
+        for key,val in {'currency':'USD','financial_currency':'USD','currency_match':True,'currency_issue':'',
+            'price_currency_source':row.get('price_currency_source') if pc else reference_source(p_url),
+            'financial_currency_source':row.get('financial_currency_source') if fc else reference_source(f_url)}.items():
+            d.at[idx,key]=val
+    return d
+
 def resolve_currencies(ticker,symbol,info,fiscal_date):
     from auto_collect import throttled
-    currency=currency_code(info.get('currency'))
-    fc=currency_code(info.get('financialCurrency'))
+    currency=currency_code(quote_currency_value(info.get('currency')))
+    fc=currency_code(quote_currency_value(info.get('financialCurrency')))
     price_source='Yahoo quote' if currency else 'Unavailable'
     financial_source='Yahoo quote' if fc else 'Unavailable'
     issue=[]
-    if any(isinstance(info.get(k),str) and info[k].strip() in ('GBp','ZAc','ILa','GBX','ZAC','ILA') for k in ('currency','financialCurrency')): issue.append('Unsupported currency unit')
+    if any(str(quote_currency_value(info.get(k))).strip() in ('GBp','ZAc','ILa','GBX','ZAC','ILA') for k in ('currency','financialCurrency')):
+        return currency,fc,price_source,financial_source,'Unsupported currency unit'
+    # Use the history metadata already loaded with the price series first.
+    # On metadata failure a dated public-page reference is available for exact symbols.
+    f_url,p_url=public_currency_reference(symbol)
     if not currency:
         try:
-            currency=currency_code(ticker.get_history_metadata().get('currency'))
+            raw=quote_currency_value(ticker.get_history_metadata().get('currency'))
+            if str(raw).strip() in ('GBp','ZAc','ILa','GBX','ZAC','ILA'):
+                return None,fc,price_source,financial_source,'Unsupported currency unit'
+            currency=currency_code(raw)
             if currency: price_source='Yahoo price history'
         except Exception as exc:
-            if throttled(exc) or throttled(type(exc).__name__): raise
+            if not p_url and (throttled(exc) or throttled(type(exc).__name__)): raise
             issue.append('Price currency lookup: '+type(exc).__name__)
+    if not currency and p_url:
+        currency='USD'; price_source=reference_source(p_url)
+    if not fc and f_url:
+        fc='USD'; financial_source=reference_source(f_url)
     if not fc:
         try:
             fc=lookup_statement_currency(ticker,symbol,fiscal_date)
