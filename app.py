@@ -3,7 +3,7 @@ from pathlib import Path
 import pandas as pd
 import numpy as np
 import streamlit as st
-from engine import FACTORS,DEFAULT_WEIGHTS,METRICS,PERCENT,EXCLUDED,score_universe,demo_data,fmt,num,validated_weights,eligibility_frame
+from engine import FACTORS,DEFAULT_WEIGHTS,METRICS,PERCENT,EXCLUDED,score_universe,demo_data,fmt,num,validated_weights,eligibility_frame,limited_research_count,limited_research_weights
 from data import collect,tickers,parse_tickers
 from investor import QUESTIONS, assess, match_band, classify, votes, finalists, NAMES, MOTIVES
 from snapshot_tools import read_snapshot as validate_snapshot, merge_snapshots, next_batch, profile_diagnostic
@@ -17,9 +17,9 @@ from game_ui import GAME_CSS, battle
 from fantasy_ui import render_league
 from metric_lab import render_breakdown
 
-st.set_page_config(page_title='StockDraft | V4.7 — Assignment Edition',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
+st.set_page_config(page_title='StockDraft | V4.8 — Assignment Edition',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
 st.markdown(CSS+GAME_CSS,unsafe_allow_html=True)
-st.markdown(BRAND.replace("V3.3","V4.7"),unsafe_allow_html=True)
+st.markdown(BRAND.replace("V3.3","V4.8"),unsafe_allow_html=True)
 st.caption('Educational equity research · 1,000 candidate companies')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
@@ -115,20 +115,20 @@ ROOT=Path(__file__).resolve().parent
 def cached_demo(): return demo_data()
 
 @st.cache_resource
-def market_cache_v45(): return ServerCache()
+def market_cache_v48(): return ServerCache()
 
-def market_cache(): return market_cache_v45()
+def market_cache(): return market_cache_v48()
 
 @st.cache_data(show_spinner=False)
 def read_snapshot(blob): return validate_snapshot(blob)
 
 @st.cache_data(ttl=600,max_entries=16,show_spinner=False)
-def cached_rank(base,weights,min_cov,utc_date):
+def cached_rank(base,weights,min_cov,utc_date,allow_partial=False):
     # The date is part of the cache key because eligibility includes freshness checks.
-    return score_universe(base,weights,min_cov)
+    return score_universe(base,weights,min_cov,allow_partial_currency=allow_partial)
 
-def ranked(base,weights,min_cov):
-    return cached_rank(base,weights,min_cov,pd.Timestamp.now(tz='UTC').date().isoformat())
+def ranked(base,weights,min_cov,allow_partial=False):
+    return cached_rank(base,weights,min_cov,pd.Timestamp.now(tz='UTC').date().isoformat(),allow_partial)
 
 
 SOURCES=['Yahoo Finance — real database','Fictional demo']
@@ -264,24 +264,25 @@ if source == SOURCES[0]:
     u = tickers()
     pool = list(dict.fromkeys([t for t in DIVERSE+[t for group in DIVERSE_MORE for t in group] if t in u]+u))
     usable = rankable_count(base)
-    automatic = page=='Discover' and not st.session_state.get('auto_scan_attempted_v45',False)
+    limited_available=limited_research_count(base) if not usable else 0
+    automatic = page=='Discover' and not st.session_state.get('auto_scan_attempted_v48',False)
     # Explicit action only after first automatic attempt, never on slider/quiz reruns.
     if automatic:
-        st.session_state.auto_scan_attempted_v45 = True
+        st.session_state.auto_scan_attempted_v48 = True
     previous = st.session_state.get('auto_scan_summary')
     needs_more = usable < TARGET
-    if page=='Discover' and usable == 0:
-        st.caption('Your stock matches will appear as soon as real financial records are available.')
+    if page=='Discover' and usable == 0 and not limited_available:
+        st.caption('Your stock matches will appear as soon as usable financial records are available.')
     # First visit runs automatically; subsequent visits reuse available records.
     continue_scan = False
     if page=='Discover' and not automatic and needs_more and usable == 0:
         if previous:
-            st.caption(f"Last automatic scan: {previous['usable']} rankable companies; {previous['reason']}.")
+            st.caption(f"Last automatic scan: {previous['usable']} fully rankable companies; {previous['reason']}.")
         if cache.cooling():
             st.warning('Yahoo Finance is temporarily limiting requests. Existing results remain available. Try expanding the search after the cooldown.')
         continue_scan = st.button('Continue automatic search' if usable else 'Retry automatic search',disabled=cache.cooling(),key='auto_continue')
     # Reuse a reasonable warm database immediately; expansion is optional.
-    if (automatic and needs_more and usable<25) or continue_scan:
+    if (automatic and needs_more and usable<25 and limited_available<5) or continue_scan:
         with st.container(border=True):
             st.subheader('Finding your stock matches…')
             st.caption(f'Quick discovery: up to {ATTEMPT_LIMIT} candidate checks, targeting {TARGET} rankable companies. Results appear after the first scan; expand later. Real Yahoo Finance data only.')
@@ -301,8 +302,9 @@ if source == SOURCES[0]:
     errors=st.session_state.get('live_errors',pd.DataFrame(columns=['ticker','issue']))
     usable=rankable_count(base)
     if page=='Discover' and previous and not automatic:
-        st.caption(f"Last scan: {previous['received']} records received • {previous['usable']} rankable • {previous['reason']}.")
-    if page=='Discover' and not base.empty and not usable:
+        st.caption(f"Last scan: {previous['received']} records received • {previous['usable']} fully rankable • {previous['reason']}.")
+    limited_available=limited_research_count(base) if not usable else 0
+    if page=='Discover' and not base.empty and not usable and not limited_available:
         audit=eligibility_frame(base)
         checks={'sector_ok':'Unsupported sector','fiscal_ok':'Missing, future or old fiscal date','currency_ok':'Currency missing or mismatched','price_ok':'Missing, future or old price date','coverage_ok':'Insufficient metric coverage (70% minimum)'}
         summary=pd.DataFrame([{'Eligibility check':label,'Records failing':int((~audit[k]).sum())} for k,label in checks.items()])
@@ -318,7 +320,7 @@ if source == SOURCES[0]:
 
     if usable and page=='Discover':
         if usable < TARGET: st.caption('Initial scan is incomplete; these are provisional matches from the available records. Expand the search below if you want more coverage.')
-        st.caption(f'{usable} rankable companies at default coverage • {len(base)} collected records • {len(u)} candidate tickers. Reused financial data may be cached or imported; dates appear in reports.')
+        st.caption(f'{usable} fully rankable companies at default coverage • {len(base)} collected records • {len(u)} candidate tickers. Reused financial data may be cached or imported; dates appear in reports.')
 if source=='Fictional demo':
     base=cached_demo(); st.warning('DEMO MODE — every company, price and financial statement is fictional.')
 else:
@@ -339,7 +341,19 @@ if page=='Fantasy':
     render_league(ranked(base,DEFAULT_WEIGHTS,.70),mode); st.stop()
 # No all-zero scoring state can reach the ranking engine.
 weights=validated_weights(st.session_state.get('active_weights'),st.session_state.get('profile_weights'))
-rank=draft_percentiles(ranked(base,weights,min_cov))
+rank=draft_percentiles(ranked(base,weights,min_cov,allow_partial=(mode=='real' and page in ('Discover','Compare') and rankable_count(base)==0)))
+limited_mode=bool(not rank.empty and (rank.eligible & rank.currency_limited).any())
+if limited_mode:
+    weights=limited_research_weights(weights)
+    st.warning(f'LIMITED RESEARCH MODE · {int(rank.eligible.sum())} companies with real Yahoo financial records. Currency metadata is missing, not confirmed mismatched. P/E, EV/EBITDA, cash flow yield, earnings yield, price/book, value rating and DCF are withheld. Rankings use the remaining six categories; valuation weight is temporarily zero and the other weights are normalized. No currency is guessed. These are research leads, not BUY/SELL candidates.')
+    st.caption('Statement ratios use Yahoo’s annual figures as supplied, assuming internally consistent reporting units. Full valuation and new simulated trades require confirmed currency. Retry automatic search to restore full analysis.')
+    if page=='Discover':
+        diag=eligibility_frame(base)
+        cols=['ticker','fiscal_date','price_date','currency','financial_currency','currency_match','price_currency_source','financial_currency_source','currency_issue','coverage','eligibility_reason']
+        with st.expander('Currency diagnostics — missing metadata',expanded=False):
+            detail=diag.reindex(columns=cols)
+            st.dataframe(detail,hide_index=True,use_container_width=True)
+            st.download_button('Download eligibility diagnostics',detail.to_csv(index=False),'stockdraft_eligibility.csv','text/csv',key='eligibility_limited_v48')
 if page=='Portfolio':
     render_portfolio(rank,mode); st.stop()
 if page=='Watchlist':
@@ -385,6 +399,7 @@ def render_company_report(r,weights):
         with st.expander('About the business — Yahoo Finance',expanded=False): st.text(summary)
     st.caption(f"Fiscal year: {r.get('fiscal_date','N/A')} | Price date: {r.get('price_date','N/A')} | Source: {r['source']}")
     st.caption(f"{r.status} • {r.research_signal} • Coverage: {r.coverage:.0%} • Financial currency: {r.get('financial_currency','N/A')}")
+    if bool(r.get('currency_limited',False)): st.info('Currency unverified: the reported statement amounts retain their original unknown units; market-relative valuation is withheld.')
     if r.eligible: st.write(f'**Investor fit:** {match_band(r.match_score)}')
     cs=st.columns(4)
     for c,k,l in zip(cs,['draft_rating','match_score','quality_score','value_score'],['Draft percentile','Fundamental fit','Quality','Value']): c.metric(l,f'{r[k]:.1f}/100' if pd.notna(r[k]) else 'N/A')
@@ -405,9 +420,10 @@ def render_company_report(r,weights):
         details=json.loads(r.get('piotroski_detail','{}')); st.subheader('Piotroski tests (reported shares proxy)'); st.dataframe(pd.DataFrame([{'Test':k,'Result':'Unavailable' if v is None else 'Pass' if v else 'Fail'} for k,v in details.items()]),hide_index=True,use_container_width=True)
     except Exception as e: st.info(f'Historical details unavailable: {e}')
     valuation_panel(r,'v3b_dcf_'+str(r.ticker))
-    alternative_panel(r,rank)
+    if limited_mode: st.caption('Similar-stock analysis resumes when full currency verification is available.')
+    else: alternative_panel(r,rank)
 
-st.subheader('Your starting five')
+st.subheader('Your starting five — limited research' if limited_mode else 'Your starting five')
 st.caption(f'{len(show)} matches after filters • {int(rank.eligible.sum())} eligible reference companies • {len(rank)} collected records.')
 st.caption('Draft percentile shows where a stock ranks in the collected universe. Fit measures alignment with your preferences. Neither predicts investment success.')
 with st.expander('What do the ratings mean?',expanded=False):
@@ -425,11 +441,11 @@ if show.empty:
     st.button('Reset screening filters to defaults',on_click=reset_screen,key='sd_empty_reset')
 else:
     for place,(_,r) in enumerate(show.head(5).iterrows(),1):
-        best=sorted(FACTORS,key=lambda k:r[k]*weights[k],reverse=True)[:2]
-        reason=f"Why it fits: {best[0]} ({r[best[0]]:.0f}/100) and {best[1]} ({r[best[1]]:.0f}/100) contribute most to your weighted fit."
+        best=sorted((k for k in FACTORS if weights[k]>0),key=lambda k:r[k]*weights[k],reverse=True)[:2]
+        reason='Why it fits: '+ ' and '.join(f'{k} ({r[k]:.0f}/100)' for k in best)+' contribute most to your weighted fit.'
         ratios=f"P/E: {fmt('pe',r.get('pe'))} · ROIC: {fmt('roic',r.get('roic'))} · FCF yield: {fmt('fcf_yield',r.get('fcf_yield'))}"
-        st.markdown(stock_card(r,place,match_band(r.match_score),reason,ratios,weights=weights),unsafe_allow_html=True)
-        card_actions(r,mode,'sd_pick_'+str(r.ticker))
+        st.markdown(stock_card(r,place,'Limited fit' if limited_mode else match_band(r.match_score),reason,ratios,weights=weights),unsafe_allow_html=True)
+        if not limited_mode: card_actions(r,mode,'sd_pick_'+str(r.ticker))
         # Streamlit expanders normally execute hidden contents on every rerun.
         # Only build the charts and valuation models if this report was opened.
         if st.toggle(f'View full analysis — {r.ticker}',key='sd_report_'+str(r.ticker),value=False):
@@ -440,7 +456,7 @@ if source==SOURCES[0]:
     if 0 < usable < TARGET:
         with st.expander('Expand research universe (optional)',expanded=False):
             if previous:
-                st.caption(f"Last automatic scan: {previous['usable']} rankable companies; {previous['reason']}.")
+                st.caption(f"Last automatic scan: {previous['usable']} fully rankable companies; {previous['reason']}.")
             if cache.cooling(): st.warning('Yahoo Finance is temporarily limiting requests. Existing results are available. Try again after the cooldown.')
             if st.button('Continue automatic search',disabled=cache.cooling(),key='auto_continue_results'):
                 progress=st.progress(0.)
@@ -478,7 +494,7 @@ with st.expander('Explore any company — detailed accounting report',expanded=F
             st.info('This company is in your starting five. Open its full analysis above.')
         else:
             selected_row=rank[rank.ticker==lookup].iloc[0]
-            card_actions(selected_row,mode,'sd_lookup_'+str(lookup))
+            if not limited_mode: card_actions(selected_row,mode,'sd_lookup_'+str(lookup))
             render_company_report(selected_row,weights)
 
 with st.expander('View original profile weights and risk notes',expanded=False):
@@ -495,10 +511,12 @@ with st.expander('Personalization audit — see the weights actually used',expan
     norm={k:100*v/sum(weights.values()) for k,v in weights.items()}
     st.dataframe(pd.DataFrame({'Factor':list(FACTORS),'Quiz %':[st.session_state.profile_weights[k] for k in FACTORS],'Active %':[round(norm[k],1) for k in FACTORS]}),hide_index=True,use_container_width=True)
     st.caption('Active weights are the actual scoring inputs. Retaking the quiz replaces any manual weight overrides.')
-    if weights != st.session_state.profile_weights:
+    if limited_mode: st.info('Valuation temporarily excluded; original profile is preserved.')
+    elif weights != st.session_state.profile_weights:
         st.info('Active manual weight emphasis: '+classify(weights)+'. Your original quiz DNA is retained above.')
     # Reuse already calculated factor scores; keep the same eligible universe.
-    baseline=rank.assign(balanced=sum(rank[k]*v/100 for k,v in DEFAULT_WEIGHTS.items())).loc[lambda d:d.eligible].sort_values('balanced',ascending=False)
+    bw=limited_research_weights(DEFAULT_WEIGHTS) if limited_mode else DEFAULT_WEIGHTS
+    baseline=rank.assign(balanced=sum(rank[k]*v/sum(bw.values()) for k,v in bw.items() if v>0)).loc[lambda d:d.eligible].sort_values('balanced',ascending=False)
     current=rank[rank.eligible]
     a,b=st.columns(2)
     a.write('**Personalized top five (before filters)**')
@@ -507,7 +525,8 @@ with st.expander('Personalization audit — see the weights actually used',expan
     b.write(', '.join(baseline.ticker.head(5)) or 'None')
     st.caption(f'{len(set(current.ticker.head(5)) & set(baseline.ticker.head(5)))} shared names. Different preferences can legitimately select the same companies; no forced ranking changes.')
     # Compare all eight fixed research templates on identical financial inputs.
-    profiles,overlap,corr=profile_diagnostic(rank)
+    profiles,overlap,corr=(pd.DataFrame(),pd.DataFrame(),pd.DataFrame()) if limited_mode else profile_diagnostic(rank)
+    if limited_mode: st.caption('Full eight-DNA audit is paused until valuation inputs can be verified.')
     if not profiles.empty:
         st.write('**All eight investor DNAs — ranking sensitivity test**')
         st.dataframe(profiles,hide_index=True,use_container_width=True)
@@ -538,7 +557,7 @@ with st.expander('Financial methodology',expanded=False):
     st.markdown('''- The quiz has 14 equally weighted preference questions, two unscored risk-context questions, and a user-selected tie-break if needed. Every DNA appears seven times and every pair competes three times. The winning DNA is determined by vote count, not by financial weight thresholds. Financial weights blend 65% winning-style template and 35% of the average templates of all selected answers. Weights sum to 100%. Manual changes override ranking weights, not the original DNA. Contrarian and aggressive growth profiles are limited proxies, not validated suitability or turnaround assessments.
 - Financial metrics are calculated from matched annual fiscal statements, not scraped precomputed ratios. Price/risk and market capitalization come from Yahoo Finance in Yahoo mode.
 - Direction-adjusted percentile ranks use industry peers when at least five usable observations exist, then sector, then the screened database reference universe (not currently filtered rows). A tied group uses midranks.
-- Missing metrics receive 25/100; companies below the coverage threshold are not ranked. Banks, insurers and real estate are excluded, as are currency mismatches and fiscal data older than 550 days or live price dates older than 14 days.
+- Missing metrics receive 25/100; companies below the coverage threshold are not ranked. Banks, insurers and real estate are excluded, as are currency mismatches and fiscal data older than 550 days or live price dates older than 14 days. If no fully verified records are available, limited research can use records with missing currency metadata only, excluding valuation and reweighting the remaining categories; the same 70% coverage requirement applies.
 - Match = weighted average of the seven factor scores. Quality = equal average of profitability, financial strength, earnings quality and stability; Value = valuation factor. Draft rating is the midrank percentile of the original match across all eligible companies before filters: 100 × (average ascending rank − 0.5) / eligible count. Ties share a percentile; a single company receives 50. Draft rating is display-only, does not change rankings, filters or research labels, and is not absolute quality or a probability. The reference set can change as data is added.
 - Research labels use explicit heuristic thresholds, not probabilities or recommendations to transact. Potential BUY: match ≥65, quality ≥55, value ≥55. Potential SELL/avoid: value <25 and quality <45. Other rankable firms require further research.
 - Annual ratios use last matched fiscal year (not TTM). ROIC uses estimated after-tax operating profit and average debt + equity − cash; tax defaults to 25% if unavailable/outside 0–50%. Dividend and market risk metrics use trailing price history. Piotroski uses reported ordinary shares as an issuance proxy, which can be distorted by splits or repurchases.

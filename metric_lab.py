@@ -51,6 +51,7 @@ def reference_for(row, ranked, metric, min_peers=5):
 def breakdown(row, ranked, weights, min_peers=5):
     """One row per scored metric, with exact points from existing pct_* fields."""
     w={k:max(0,num(weights.get(k,0))) if np.isfinite(num(weights.get(k,0))) else 0 for k in FACTORS}
+    if bool(row.get('currency_limited',False)): w['Valuation']=0
     total=sum(w.values())
     if total<=0: raise ValueError('At least one positive factor weight is required.')
     out=[]
@@ -61,7 +62,7 @@ def breakdown(row, ranked, weights, min_peers=5):
             ref,values=reference_for(row,ranked,key,min_peers)
             median=values.median() if len(values) else np.nan
             formula,meaning=GUIDE[key]
-            out.append({'Category':category,'Metric':METRICS[key],'Key':key,'Company value':fmt(key,value),'Peer median':fmt(key,median),'Peer group':ref,'Peer count':len(values),'Preferred direction':'Higher' if direction==1 else 'Lower','Metric score':score,'Effective weight %':weight,'Fit points':score*weight/100,'Above neutral points':(score-50)*weight/100,'Data status':('Unranked' if not np.isfinite(score) else 'Missing — 25-point metric score' if missing else 'Reported / calculated'),'Formula':formula,'Interpretation':meaning})
+            out.append({'Category':category,'Metric':METRICS[key],'Key':key,'Company value':fmt(key,value),'Peer median':fmt(key,median),'Peer group':ref,'Peer count':len(values),'Preferred direction':'Higher' if direction==1 else 'Lower','Metric score':score,'Effective weight %':weight,'Fit points':0.0 if weight==0 else score*weight/100,'Above neutral points':0.0 if weight==0 else (score-50)*weight/100,'Data status':('Withheld — currency unverified' if category=='Valuation' and bool(row.get('currency_limited',False)) else 'Unranked' if not np.isfinite(score) else 'Missing — 25-point metric score' if missing else 'Reported / calculated'),'Formula':formula,'Interpretation':meaning})
     return pd.DataFrame(out)
 
 
@@ -72,6 +73,7 @@ def render_breakdown(row,ranked,weights,prefix):
         st.info('This company is not eligible for scoring. Raw financial ratios are available below; no ranking contributions are assigned.')
         return
     d=breakdown(row,ranked,weights)
+    if bool(row.get('currency_limited',False)): st.info('Limited research: valuation metrics are withheld and have zero effective weight. The other weights are renormalized.')
     st.caption('The same 25 metrics used by the ranking engine. Peer medians are calculated from the full eligible dataset, not just your filtered results. The median is a reference, not the scoring formula: scores use direction-adjusted percentiles.')
     total=d['Fit points'].sum(); st.write(f'**Fundamental fit: {total:.2f} / 100** — sum of the individual weighted metric contributions below.')
     positive=d[d['Above neutral points']>0].nlargest(3,'Above neutral points')

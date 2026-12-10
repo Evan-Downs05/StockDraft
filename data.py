@@ -38,7 +38,7 @@ def benchmark_returns(yf):
 # timeseries lookup only when the ordinary quote metadata lacks reporting currency.
 _CURRENCY_SERIES = ('annualTotalRevenue','annualTotalAssets','annualOperatingCashFlow')
 
-def statement_currency_from_payload(payload, fiscal_date):
+def statement_currency_from_payload(payload, fiscal_date, reject_conflict=False):
     """Require explicit, consistent currency evidence for all three statements."""
     evidence={key:set() for key in _CURRENCY_SERIES}
     for result in (payload.get('timeseries') or {}).get('result') or []:
@@ -48,6 +48,7 @@ def statement_currency_from_payload(payload, fiscal_date):
                 code=currency_code(item.get('currencyCode'))
                 if code: evidence[key].add(code)
     codes=set().union(*evidence.values())
+    if len(codes)>1 and reject_conflict: raise ValueError('Conflicting annual statement currency codes')
     return next(iter(codes)) if len(codes)==1 and all(evidence.values()) else None
 
 def lookup_statement_currency(ticker, symbol, fiscal_date):
@@ -59,7 +60,7 @@ def lookup_statement_currency(ticker, symbol, fiscal_date):
     response=ticker._data.cache_get(url=url,timeout=10)
     if response.status_code==429: raise RuntimeError('Yahoo rate limit (429)')
     response.raise_for_status()
-    return statement_currency_from_payload(response.json(),fiscal_date)
+    return statement_currency_from_payload(response.json(),fiscal_date,reject_conflict=True)
 
 def resolve_currencies(ticker,symbol,info,fiscal_date):
     from auto_collect import throttled
@@ -68,6 +69,7 @@ def resolve_currencies(ticker,symbol,info,fiscal_date):
     price_source='Yahoo quote' if currency else 'Unavailable'
     financial_source='Yahoo quote' if fc else 'Unavailable'
     issue=[]
+    if any(isinstance(info.get(k),str) and info[k].strip() in ('GBp','ZAc','ILa','GBX','ZAC','ILA') for k in ('currency','financialCurrency')): issue.append('Unsupported currency unit')
     if not currency:
         try:
             currency=currency_code(ticker.get_history_metadata().get('currency'))
@@ -81,7 +83,7 @@ def resolve_currencies(ticker,symbol,info,fiscal_date):
             if fc: financial_source='Yahoo annual statement currencyCode'
         except Exception as exc:
             if throttled(exc) or throttled(type(exc).__name__): raise
-            issue.append('Statement currency lookup: '+type(exc).__name__)
+            issue.append('Statement currency lookup: '+type(exc).__name__+': '+str(exc)[:160])
     if not currency or not fc: issue.append('Currency metadata missing or unverified')
     elif currency!=fc: issue.append(f'Confirmed mismatch: {currency} vs {fc}')
     return currency,fc,price_source,financial_source,'; '.join(issue)

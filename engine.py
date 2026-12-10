@@ -178,7 +178,7 @@ def price_metrics(history,benchmark=None):
     if 'Dividends' in history and len(history)>=180 and out['price']>0: out['dividend_yield']=history['Dividends'].sum()/out['price']
     return out
 
-def eligibility_frame(frame,min_coverage=.70):
+def eligibility_frame(frame,min_coverage=.70,allow_partial_currency=False):
     """Normalize data and evaluate the exact scoring eligibility rules, without peer ranking."""
     if frame is None or frame.empty:
         return pd.DataFrame(columns=['ticker','sector','eligible','supported','coverage'])
@@ -198,22 +198,48 @@ def eligibility_frame(frame,min_coverage=.70):
     d['currency_ok']=d['currency_match'].astype(str).str.strip().str.lower().eq('true') if 'currency_match' in d else True
     pc=d.get('currency',pd.Series(None,index=d.index,dtype=object)).map(currency_code)
     fc=d.get('financial_currency',pd.Series(None,index=d.index,dtype=object)).map(currency_code)
+    d['currency_ok']=d.currency_ok & pc.notna() & fc.notna() & pc.eq(fc)
     d['currency_missing']=~d.currency_ok & (pc.isna() | fc.isna())
-    d['currency_mismatch']=~d.currency_ok & pc.notna() & fc.notna() & pc.ne(fc)
+    d['currency_mismatch']=pc.notna() & fc.notna() & pc.ne(fc)
+    # Limited research never assumes USD or treats an explicit conflict as missing.
+    # Keep strict eligibility as the default for all trading and valuation tools.
+    issue=d.get('currency_issue',pd.Series('',index=d.index)).fillna('').astype(str)
+    conflict=issue.str.contains('conflict|confirmed mismatch|unsupported currency unit',case=False,regex=True)
+    for key in ('currency','financial_currency'):
+        raw=d.get(key,pd.Series(None,index=d.index,dtype=object)).fillna('').astype(str).str.strip()
+        conflict |= raw.isin(['GBp','ZAc','ILa','GBX','ZAC','ILA'])
+    d['currency_ok']=d.currency_ok & ~conflict
+    source=d.get('source',pd.Series('',index=d.index))
+    d['currency_limited']=bool(allow_partial_currency) & d.currency_missing & ~conflict & source.eq('Yahoo Finance')
+    withheld=list(FACTORS['Valuation'])+['pb']
+    for key in withheld:
+        if key in d: d.loc[d.currency_limited,key]=np.nan
     d['price_ok']=True
     if 'source' in d and 'price_date' in d:
         price_dates=pd.to_datetime(d['price_date'],format='mixed',errors='coerce',utc=True)
         price_age=(now-price_dates).dt.days
         d['price_ok']=d['source'].eq('FICTIONAL DEMO') | price_age.between(0,14)
-    d['supported']=d['sector_ok'] & d['fiscal_ok'] & d['currency_ok'] & d['price_ok']
+    d['supported']=d['sector_ok'] & d['fiscal_ok'] & (d['currency_ok'] | d['currency_limited']) & d['price_ok']
     d['coverage']=d[METRIC_KEYS].notna().mean(axis=1)
+    # Keep the original 70% of ALL 25 metrics requirement: partial records must
+    # still have at least 18 actual metrics, not merely pass a smaller denominator.
     d['coverage_ok']=d['coverage']>=min_coverage
     d['eligible']=d['supported'] & d['coverage_ok']
     checks={'sector_ok':'Unsupported sector','fiscal_ok':'Missing, future or old fiscal date','currency_ok':'Currency missing or mismatched','price_ok':'Missing, future or old price date','coverage_ok':'Insufficient metric coverage'}
     d['eligibility_reason']=['; '.join(label for key,label in checks.items() if not bool(row[key])) or 'Eligible' for _,row in d[list(checks)].iterrows()]
+    d.loc[d.currency_limited & d.eligible,'eligibility_reason']='Limited research: currency unverified; valuation withheld'
     return d
 
-def score_universe(frame,weights=None,min_coverage=.70,min_peers=5):
+def limited_research_weights(weights):
+    w={k:max(0,num(weights.get(k,0))) if np.isfinite(num(weights.get(k,0))) else 0 for k in FACTORS}
+    w['Valuation']=0
+    return w
+
+def limited_research_count(frame,min_coverage=.70):
+    d=eligibility_frame(frame,min_coverage,allow_partial_currency=True)
+    return int((d.eligible & d.currency_limited).sum()) if not d.empty else 0
+
+def score_universe(frame,weights=None,min_coverage=.70,min_peers=5,allow_partial_currency=False):
     """Stable relative ranks across full data universe, not current screen.
     Industry -> sector -> whole eligible universe fallback; missing metric = 25.
     Negative earnings/FCF remain negative yields; invalid ratios are missing.
@@ -222,8 +248,16 @@ def score_universe(frame,weights=None,min_coverage=.70,min_peers=5):
     w=DEFAULT_WEIGHTS if weights is None else weights
     w={k:max(0,num(w.get(k,0))) if np.isfinite(num(w.get(k,0))) else 0 for k in FACTORS}
     if sum(w.values())<=0: raise ValueError('At least one weight must be positive.')
-    w={k:v/sum(w.values()) for k,v in w.items()}
-    d=eligibility_frame(frame,min_coverage)
+    # Never mix full and limited fits, which use different weights and reference groups.
+    d=eligibility_frame(frame,min_coverage,allow_partial_currency=allow_partial_currency)
+    if allow_partial_currency:
+        strict=d.eligible & ~d.currency_limited
+        if strict.any() or sum(limited_research_weights(w).values())<=0:
+            d=eligibility_frame(frame,min_coverage)
+        elif (d.eligible & d.currency_limited).any():
+            w=limited_research_weights(w)
+    total=sum(w.values())
+    w={k:v/total for k,v in w.items()}
     ref=d['eligible']
     for factor,metrics in FACTORS.items():
         cols=[]
@@ -241,12 +275,17 @@ def score_universe(frame,weights=None,min_coverage=.70,min_peers=5):
             # Missing receives conservative penalty; unsupported rows remain unranked.
             d[key]=result.fillna(25).where(ref); cols.append(key)
         d[factor]=d[cols].mean(axis=1,skipna=False)
-    d['match_score']=sum(d[k]*v for k,v in w.items())
+    d['match_score']=sum(d[k]*v for k,v in w.items() if v>0)
     d['quality_score']=d[['Profitability','Financial strength','Earnings quality','Stability']].mean(axis=1,skipna=False)
     d['value_score']=d['Valuation']; d['eligible']=ref
     d['status']=np.where(~d.supported,'Unsupported / stale / currency mismatch',np.where(d.coverage<min_coverage,'Insufficient data','Ranked'))
     # A match isn't a buy signal. Use conservative, explicit research classification.
     d['research_signal']=np.select([~ref,(d.match_score>=65)&(d.quality_score>=55)&(d.value_score>=55),(d.value_score<25)&(d.quality_score<45)],['Not ranked','Potential BUY research','Potential SELL / avoid research'],default='Further research')
+    limited=ref & d.currency_limited
+    # Do not display a missing-data penalty as a genuine value rating.
+    d.loc[limited,['Valuation','value_score',*['pct_'+k for k in FACTORS['Valuation']]]]=np.nan
+    d.loc[limited,'status']='Limited research — currency unverified'
+    d.loc[limited,'research_signal']='Further research'
     return d.sort_values('match_score',ascending=False,na_position='last').reset_index(drop=True)
 
 def fmt(k,v):
