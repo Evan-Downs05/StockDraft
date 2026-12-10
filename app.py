@@ -16,10 +16,11 @@ from portfolio_ui import render_portfolio, render_watchlist, card_actions
 from game_ui import GAME_CSS, battle
 from fantasy_ui import render_league
 from metric_lab import render_breakdown
+from backtest_ui import render_backtest
 
-st.set_page_config(page_title='StockDraft | V4.9 — Assignment Edition',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
+st.set_page_config(page_title='StockDraft | V5.0 — Backtest Lab',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
 st.markdown(CSS+GAME_CSS,unsafe_allow_html=True)
-st.markdown(BRAND.replace("V3.3","V4.9"),unsafe_allow_html=True)
+st.markdown(BRAND.replace("V3.3","V5.0"),unsafe_allow_html=True)
 st.caption('Educational equity research · 1,000 candidate companies')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
@@ -54,6 +55,7 @@ def skip_quiz():
     st.session_state.quiz_done=True
 
 def restart_quiz():
+    st.session_state.pop('bt_current_picks',None)
     st.session_state.quiz_done=False
     st.session_state.quiz_index=0
     st.session_state.quiz_answers={}
@@ -103,7 +105,11 @@ if 'sd_nav_v42' not in st.session_state:
     st.session_state.sd_nav_v42=st.session_state.get('sd_page','Discover')
 if 'sd_pending_page' in st.session_state:
     st.session_state.sd_nav_v42=st.session_state.pop('sd_pending_page')
-page=st.segmented_control('StockDraft navigation',['Discover','Compare','Portfolio','Watchlist','Fantasy'],key='sd_nav_v42',label_visibility='collapsed',format_func=lambda p:{'Compare':'Stock Battle','Portfolio':'My Squad','Watchlist':'Scouting List','Fantasy':'Fantasy League'}.get(p,p)) or 'Discover'
+page=st.segmented_control('StockDraft navigation',['Discover','Compare','Portfolio','Watchlist','Fantasy','Backtest'],key='sd_nav_v42',label_visibility='collapsed',format_func=lambda p:{'Compare':'Stock Battle','Portfolio':'My Squad','Watchlist':'Scouting List','Fantasy':'Fantasy League','Backtest':'Backtest Lab'}.get(p,p)) or 'Discover'
+
+if page=='Backtest':
+    render_backtest(tickers(), st.session_state.get('bt_current_picks', []))
+    st.stop()
 
 if page=='Discover':
     priorities=sorted(st.session_state.profile_weights.items(),key=lambda item:item[1],reverse=True)[:2]
@@ -429,6 +435,14 @@ def render_company_report(r,weights):
     else: alternative_panel(r,rank)
 
 st.subheader('Your starting five — limited research' if limited_mode else 'Your starting five')
+if mode=='real' and not limited_mode:
+    st.session_state.bt_current_picks=show.head(5).ticker.astype(str).tolist()
+    if st.session_state.bt_current_picks:
+        import json as _bt_json
+        _archive={'captured_utc':pd.Timestamp.now(tz='UTC').isoformat(),'profile':st.session_state.investor_profile,'tickers':st.session_state.bt_current_picks,'weights':weights,'eligible_universe':int(rank.eligible.sum()),'selection':'Current filtered starting five; user-exported, not independently authenticated'}
+        st.download_button('Save today’s picks for forward performance tracking',_bt_json.dumps(_archive,indent=2),'stockdraft_dated_picks.json','application/json',key='bt_archive_download')
+else:
+    st.session_state.bt_current_picks=[]
 st.caption(f'{len(show)} matches after filters • {int(rank.eligible.sum())} eligible reference companies • {len(rank)} collected records.')
 st.caption('Draft percentile shows where a stock ranks in the collected universe. Fit measures alignment with your preferences. Neither predicts investment success.')
 with st.expander('What do the ratings mean?',expanded=False):
