@@ -7,7 +7,10 @@ from advanced import comparison
 from metric_lab import render_battle_breakdown, GUIDE
 from stock_search import names_for, select_stock
 
-GAME_CSS='''<style>
+# Leading blank lines keep this stylesheet separate when app.py concatenates CSS + GAME_CSS.
+GAME_CSS='''
+
+<style>
 .sd-game{box-sizing:border-box;background:linear-gradient(145deg,#192c45,#101a2c);border:1px solid #344862;border-radius:18px;padding:17px;color:#eaf1ff;margin:4px 0 12px;overflow:hidden}
 .sd-game h2,.sd-game h3,.sd-game p{margin:0;padding:0;color:#eaf1ff}.sd-game .g-label{font-size:10px;color:#9aadc8;text-transform:uppercase;letter-spacing:.12em;font-weight:750}.sd-game .g-big{font-size:clamp(24px,4vw,42px);font-weight:850;line-height:1.1;color:var(--g,#5eead4);font-variant-numeric:tabular-nums}.sd-game .g-name{font-size:19px;font-weight:800;overflow-wrap:anywhere}.sd-game .g-sub{font-size:12px;color:#aabbd0;overflow-wrap:anywhere}.sd-game .g-top{display:flex;align-items:center;gap:13px}.sd-game .g-badge{background:#0c1929;border:1px solid var(--g,#5eead4);border-radius:12px;padding:9px;text-align:center;min-width:62px}.sd-game .g-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:12px}.sd-game .g-stat{background:#0e1b2d;border-radius:10px;padding:9px;min-width:0;overflow-wrap:anywhere}.sd-game .g-stat strong{font-size:17px;color:#eaf1ff;display:block}.sd-game .g-bars{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:5px 0 12px}.sd-game .g-track{height:9px;background:#344862;border-radius:12px;overflow:hidden;display:flex}.sd-game .g-track i{display:block;height:100%;border-radius:12px}.sd-game .g-row{display:flex;justify-content:space-between;gap:10px;font-size:12px}.sd-game .g-scoreboard{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center;text-align:center}.sd-game .g-scoreboard>div{min-width:0;overflow-wrap:anywhere}.sd-game .g-line{border-top:1px solid #344862;margin:12px 0}.sd-game .g-small{font-size:12px;color:#aabbd0;line-height:1.5}.sd-game .g-team{font-weight:800;font-size:16px;overflow-wrap:anywhere}
 
