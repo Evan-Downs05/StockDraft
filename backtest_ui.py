@@ -4,6 +4,7 @@ import json
 import pandas as pd
 import streamlit as st
 from backtest import fixed_path,momentum_path,monthly_prices,metrics,yahoo_prices,BENCHMARK
+from stock_search import names_for, select_stocks, yahoo_name_lookup
 
 STARTER=['AAPL','MSFT','KO','AMZN']
 
@@ -12,7 +13,7 @@ def cached_prices(symbols,start,end):
     return yahoo_prices(symbols,start,end)
 
 
-def render_backtest(candidates,picks):
+def render_backtest(candidates,picks,records=None):
     st.header('Backtest Lab')
     st.caption('Historical performance • real Yahoo Finance adjusted prices • educational research')
     st.info('Portfolio replay tests how selected stocks actually performed in the past. A historical price-rule test uses only past prices to select stocks. Neither proves that today’s Investor DNA rankings could have been generated at past dates.')
@@ -32,9 +33,10 @@ def render_backtest(candidates,picks):
             st.write(f"Saved profile: {archive.get('profile','Unknown')} · {capture_date} · {', '.join(symbols)}")
         except Exception as e:
             st.warning('Archive cannot be evaluated: '+str(e)); return
+    if archive is None:
+        directory=yahoo_name_lookup(options,'bt_lookup')
+        symbols=select_stocks('Backtest stocks',options,names_for(records,extra=directory),'bt_symbols',default=default,maximum=25)
     with st.form('bt_run_form'):
-        if archive is None:
-            symbols=st.multiselect('Stocks (search by ticker)',options,default=default,max_selections=25,key='bt_symbols')
         today=dt.datetime.now(dt.timezone.utc).date()
         a,b=st.columns(2)
         start=a.date_input('Start date',value=today-dt.timedelta(days=365*3),max_value=today-dt.timedelta(days=1),disabled=archive is not None,key='bt_start') if archive is None else capture_date+dt.timedelta(days=1)

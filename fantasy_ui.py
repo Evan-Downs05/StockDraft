@@ -9,6 +9,7 @@ from fantasy import new_league, make_pick, rosters, fixtures, week_dates, result
 from draft_board import draft_rank, cpu_choice, CPU_NAMES, CPU_STYLES, forecast_fields
 from game_ui import show_game, tile
 from visual import esc
+from stock_search import names_for, search_symbols, label
 
 
 def today_et(): return datetime.now(ZoneInfo('America/New_York')).date()
@@ -72,7 +73,9 @@ def draft_room(l, board, key):
             st.warning('The original draft pool is not available in this dataset. Restore the original financial snapshot or reset this league.'); return
         a,b=st.columns([3,2]); search=a.text_input('Find a stock',placeholder='Ticker or company name',key=key+'_search'); sort=b.selectbox('Rank by',['Draft rank','Analyst target upside','Forward EPS change','Revenue growth','Price'],key=key+'_sort')
         if search.strip():
-            q=search.strip(); available=available[available.ticker.str.contains(q,case=False,regex=False)|available.name.astype(str).str.contains(q,case=False,regex=False)]
+            names=names_for(available); matches,fuzzy=search_symbols(search,available.ticker.tolist(),names)
+            if fuzzy and matches: st.caption('Did you mean '+ ' · '.join(label(t,names) for t in matches[:3])+'?')
+            available=available[available.ticker.isin(matches)]
         sorts={'Draft rank':('draft_rank',True),'Analyst target upside':('target_upside',False),'Forward EPS change':('eps_change',False),'Revenue growth':('revenue_growth',False),'Price':('price',False)}
         col,asc=sorts[sort]; available=available.sort_values([col,'ticker'],ascending=[asc,True],na_position='last')
         st.caption(f'{len(available)} available · public draft rankings: 30% valuation, 40% quality, 30% historical growth. Your personal DNA does not affect these rankings.')

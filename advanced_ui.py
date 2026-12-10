@@ -2,6 +2,7 @@
 import pandas as pd
 import streamlit as st
 from engine import FACTORS, METRICS, fmt
+from stock_search import names_for, select_stock
 from advanced import equity_dcf, dcf_inputs, reverse_growth, sensitivity, alternatives, comparison, thesis
 
 
@@ -67,8 +68,10 @@ def compare_panel(rank):
     options=rank.loc[rank.eligible,'ticker'].tolist()
     if len(options)<2:st.info('At least two eligible companies are required.');return
     c1,c2=st.columns(2)
-    a=c1.selectbox('Company A',options,index=0,key='v3b_compare_a')
-    b=c2.selectbox('Company B',options,index=1,key='v3b_compare_b')
+    names=names_for(rank)
+    a=select_stock('Company A',options,names,'v3b_compare_a',container=c1)
+    b=select_stock('Company B',options,names,'v3b_compare_b',index=1,container=c2)
+    if a is None or b is None:return
     if a==b:st.info('Choose two different companies.');return
     x=rank.loc[rank.ticker.eq(a)].iloc[0]; y=rank.loc[rank.ticker.eq(b)].iloc[0]
     c1,c2=st.columns(2)

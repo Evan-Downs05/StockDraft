@@ -5,6 +5,7 @@ from visual import esc, number, finite, business_intro, growth_note, risk_note
 from engine import FACTORS
 from advanced import comparison
 from metric_lab import render_battle_breakdown
+from stock_search import names_for, select_stock
 
 GAME_CSS='''<style>
 .sd-game{box-sizing:border-box;background:linear-gradient(145deg,#192c45,#101a2c);border:1px solid #344862;border-radius:18px;padding:17px;color:#eaf1ff;margin:4px 0 12px;overflow:hidden}
@@ -35,10 +36,11 @@ def battle(rank):
     options=rank.loc[rank.eligible,'ticker'].tolist() if not rank.empty else []
     if len(options)<2: st.info('Collect at least two eligible companies in Discover.'); return
     # Search the human-readable labels while retaining ticker IDs for calculations.
-    labels = battle_labels(rank)
+    names = names_for(rank)
     a,b=st.columns(2)
-    x=a.selectbox('Challenger A',options,format_func=labels.__getitem__,key='game_battle_a',help='Search by ticker or company name.')
-    y=b.selectbox('Challenger B',options,index=1,format_func=labels.__getitem__,key='game_battle_b',help='Search by ticker or company name.')
+    x=select_stock('Challenger A',options,names,'game_battle_a',container=a)
+    y=select_stock('Challenger B',options,names,'game_battle_b',index=1,container=b)
+    if x is None or y is None: return
     if x==y: st.info('Select two different companies.'); return
     r=rank.set_index('ticker'); l=r.loc[x]; rr=r.loc[y]
     diff=float(l.match_score-rr.match_score)

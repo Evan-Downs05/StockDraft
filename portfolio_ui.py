@@ -6,6 +6,7 @@ import streamlit as st
 from portfolio import (new_book,ledger,trade,toggle_watch,sync_quotes,put_quote,valuation,record_mark,allocation_stats,history_risk,export_book,import_book,cents,quote_date)
 from visual import esc, number, finite, business_intro, risk_note
 from game_ui import show_game, stock_tile, tile
+from stock_search import names_for, select_stock
 
 
 def get_book(mode):
@@ -72,9 +73,8 @@ def panel_trade(book,rank,mode):
     if not symbols: st.info('Collect financial records in Discover to draft your first stock.'); return
     pending=st.session_state.pop('sd_pending_ticker',None)
     widget='sd_trade_ticker_'+mode
-    if pending in symbols: st.session_state[widget]=pending
-    if st.session_state.get(widget) not in symbols: st.session_state.pop(widget,None)
-    ticker=st.selectbox('Select stock',symbols,key=widget)
+    ticker=select_stock('Select stock',symbols,names_for(rank),widget,preferred=pending)
+    if ticker is None:return
     quote=q[ticker]; price=quote['cents']/100
     side=st.radio('Order type',['BUY','SELL'],horizontal=True,key='sd_side_'+mode)
     qty=st.number_input('Whole shares',min_value=1,max_value=1000000,value=1,step=1,key='sd_qty_'+mode)
@@ -179,7 +179,7 @@ def render_watchlist(rank,mode):
     book=get_book(mode); sync_quotes(book,rank); st.header('Scouting List'); st.caption('Find your next signing · '+str(len(book['watchlist']))+' prospects on your radar')
     options=sorted(rank.ticker.unique()) if not rank.empty else []
     if options:
-        t=st.selectbox('Scout a collected company',options,index=None,key='sd_watch_search_'+mode)
+        t=select_stock('Scout a collected company',options,names_for(rank),'sd_watch_search_'+mode,index=None)
         if st.button('Add to scouting list',disabled=t is None or t in book['watchlist'],key='sd_watch_add_'+mode): toggle_watch(book,t); st.rerun()
     if not book['watchlist']: st.info('No prospects yet. Scout any stock from Discover.'); save_panel(book,mode); return
     q=eligible_quotes(rank,book); lookup=rank.set_index('ticker').to_dict('index') if not rank.empty else {}

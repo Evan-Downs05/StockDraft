@@ -17,10 +17,11 @@ from game_ui import GAME_CSS, battle
 from fantasy_ui import render_league
 from metric_lab import render_breakdown
 from backtest_ui import render_backtest
+from stock_search import names_for, select_stock, select_stocks, yahoo_name_lookup
 
-st.set_page_config(page_title='StockDraft | V5.0 — Backtest Lab',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
+st.set_page_config(page_title='StockDraft | V5.1 — Universal Search',page_icon='📊',layout='wide',initial_sidebar_state='collapsed')
 st.markdown(CSS+GAME_CSS,unsafe_allow_html=True)
-st.markdown(BRAND.replace("V3.3","V5.0"),unsafe_allow_html=True)
+st.markdown(BRAND.replace("V3.3","V5.1"),unsafe_allow_html=True)
 st.caption('Educational equity research · 1,000 candidate companies')
 if st.session_state.get('quiz_version') != '2.3':
     # Invalidate old quiz state and weights on upgrade, retaining fetched financial data.
@@ -108,7 +109,7 @@ if 'sd_pending_page' in st.session_state:
 page=st.segmented_control('StockDraft navigation',['Discover','Compare','Portfolio','Watchlist','Fantasy','Backtest'],key='sd_nav_v42',label_visibility='collapsed',format_func=lambda p:{'Compare':'Stock Battle','Portfolio':'My Squad','Watchlist':'Scouting List','Fantasy':'Fantasy League','Backtest':'Backtest Lab'}.get(p,p)) or 'Discover'
 
 if page=='Backtest':
-    render_backtest(tickers(), st.session_state.get('bt_current_picks', []))
+    render_backtest(tickers(), st.session_state.get('bt_current_picks', []), st.session_state.get('live_data'))
     st.stop()
 
 if page=='Discover':
@@ -219,8 +220,10 @@ with st.sidebar:
             if count>25:
                 st.caption('Larger batches run sequentially in groups of 25. Yahoo may throttle requests; completed groups are retained.')
             if mode=='Custom tickers':
-                custom=st.text_area('Custom US tickers','',placeholder='AAPL, MSFT, AMZN')
-                selected=parse_tickers(custom)[:count]
+                directory=yahoo_name_lookup(u,'custom_lookup')
+                choices=select_stocks('Custom companies',u,names_for(base,extra=directory),'custom_symbols',maximum=100)
+                custom=st.text_area('Additional US tickers (optional)','',placeholder='AAPL, MSFT, AMZN')
+                selected=list(dict.fromkeys([*choices,*parse_tickers(custom)]))[:count]
             else: selected=next_batch(pool,base,errors,count,mode)
             st.caption(f'Next {len(selected)} candidates: '+', '.join(selected))
             if market_cache().cooling(): st.caption('Yahoo cooldown active. Saved records are still available.')
@@ -507,7 +510,7 @@ with st.expander('Full market rankings and screening results',expanded=False):
     st.download_button('Export screened results',show.drop(columns=['history_json','piotroski_detail'],errors='ignore').to_csv(index=False),'stockdraft_rankings.csv','text/csv')
 
 with st.expander('Explore any company — detailed accounting report',expanded=False):
-    lookup=st.selectbox('Select company (includes unranked)',rank.ticker.tolist(),index=None,placeholder='Choose a ticker')
+    lookup=select_stock('Select company (includes unranked)',rank.ticker.tolist(),names_for(rank),'sd_explore_company',index=None)
     if lookup is not None:
         if lookup in set(show.head(5).ticker):
             st.info('This company is in your starting five. Open its full analysis above.')
